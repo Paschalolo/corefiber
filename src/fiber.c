@@ -96,6 +96,8 @@ struct  x86_registers {
 		alignas(_Alignof(DataType)) DataType m_data ;\
 	};
 */
+
+
 struct ResultPayload{
 		_Atomic(uint8_t) m_mask ; 
 		alignas(_Alignof(size_t)) size_t m_data ;
@@ -108,6 +110,7 @@ struct __attribute__((aligned(HD_DESTRUCTIVE_INF_SZ)))fiber_data{
 		uint32_t m_stack_position;
 		uint8_t m_mask ; /* This contains the state of the function */
 	};
+
 static_assert(sizeof(struct fiber_data) == 128ULL , "size of fiber data is not 128");
 
 
@@ -146,7 +149,7 @@ struct __attribute__((aligned(CACHE_LINE))) fiber_client_local{
 	uint32_t m_tail_idx ;
 	uint32_t m_head_idx ; 
 	uint32_t m_internal_buf_cnt ;
-	uint8_t m_mask ;
+	uint8_t m_mask ; /* whast teh use case ?? */ 
 };
 
 struct __attribute__((aligned(CACHE_LINE)))lh_t { /* Launch harvester type*/
@@ -163,9 +166,11 @@ void  fiber_init(struct fiber* );
 int fiber_deinit(struct fiber*) ;
 int fiber_switch(struct fiber_data* , struct fiber_data*) ; 
 int fiber_yield();
+
 /* FIber client*/
 int fiber_client_init(struct fiber* , struct fiber_client_local*);
 int fiber_client_flush(struct fiber_client_local* client);
+
 /* Function to set up a fiber data */
 int fiber_client_trampoline( struct fiber_client_local* , void*(*func)(void*) ,void* arg ,  struct ResultPayload* result_ptr );
 
@@ -173,6 +178,7 @@ int fiber_client_trampoline( struct fiber_client_local* , void*(*func)(void*) ,v
  * it is adviced to sue a void function return on a fucntion to aviod blocking 
  * */ 
 int fiber_result_join(struct ResultPayload* res);
+
 static void* launch_harvester(void* );
 void  hrvst_deinit(int);
 int hrvst_functions(struct Harvester* ); 
