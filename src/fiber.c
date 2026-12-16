@@ -114,56 +114,51 @@ struct __attribute__((aligned(HD_DESTRUCTIVE_INF_SZ)))fiber_data{
 		void* m_func_ptr ; 
 		struct registers_func_abi  m_registers ;
 		void* m_result ;
-		uint32_t m_stack_position;
-		uint8_t m_mask ; /* This contains the state of the function */
 	};
 
 static_assert(sizeof(struct fiber_data) == 128ULL , "size of fiber data is not 128");
 #define QUEUE_SIZE (QUEUE_NO * sizeof(struct fiber_data))
 
 
-
-
-
-/* Harvester contains data of the cores that acts as consumers */
-struct __attribute__((aligned(HD_DESTRUCTIVE_INF_SZ))) Harvester{
-	// Local section of harvester only available to the Harvester 
-	struct mpsc_queue* m_queue_info;
-	unsigned char* m_stack ; /* local stack to the harvester */
-	size_t m_stack_pos; 
+/* This simply holds the combo of the queue and the mpsc queue */
+struct fiber_que_types{
 	void* m_queue;
-
-	uint32_t m_tail_idx ;
-	uint32_t m_head_idx ; 
-	uint32_t m_tail_rem_idx ;
-	uint8_t mask ; /* Mask contain mask to free local buffer for coleasing  */
+	struct mpsc_queue* m_mpsc_que ;
 };
 
 /*Fiber */
 struct __attribute__((aligned(HD_DESTRUCTIVE_INF_SZ))) fiber {
-	void* m_queue[NO_OF_HARVESTERS];/* Addrresses of all the queues*/
-	pthread_t m_pids[NO_OF_HARVESTERS];
-	struct mpsc_queue* m_queue_info[NO_OF_HARVESTERS];
+	struct fiber_que_types m_queues_typs [NO_OF_HARVESTERS];
+	/* ?? honest dont know whats this si for */ pthread_t m_pids[NO_OF_HARVESTERS];
 
 };
 
+/* Harvester contains data of the cores that acts as consumers */
+struct __attribute__((aligned(CACHE_LINE))) Harvester{
+	// Local section of harvester only available to the Harvester 
+	struct mpsc_queue* m_queue_info;
+	void* m_queue;
+	unsigned char* m_stack ; /* local stack to the harvester */
+	size_t m_stack_pos; 
+
+	uint32_t m_head_idx ; 
+	uint32_t m_tail_idx ;
+	uint32_t m_tail_rem_idx ;
+};
+
+
 
 struct __attribute__((aligned(CACHE_LINE))) fiber_client_local{
-	void** m_addr; /* The address of the queue it is accesing */
-	struct mpsc_queue** mqueue_info ;/* the global synchronization place */
+	struct fiber_que_types* m_que_type ;
 	void* m_local_copy_buf ;
 	size_t  m_current_id ;
-	uint32_t m_tail_idx ;
-	uint32_t m_head_idx ; 
 	uint32_t m_internal_buf_cnt ;
-	uint8_t m_mask ; /* whast teh use case ?? */ 
 };
 
 struct __attribute__((aligned(CACHE_LINE)))lh_t { /* Launch harvester type*/
 	void* m_addr ;
 	struct mpsc_queue* m_info ;
 	uint16_t m_core ;
-	pthread_t * m_pids;
 };
 
 
@@ -171,34 +166,30 @@ struct __attribute__((aligned(CACHE_LINE)))lh_t { /* Launch harvester type*/
 
 void  fiber_init(struct fiber* ); 
 int fiber_deinit(struct fiber*) ;
-int fiber_switch(struct fiber_data* , struct fiber_data*) ; 
 
-/* FIber client*/
-int fiber_client_init(struct fiber* , struct fiber_client_local*);
+/* Fiber client*/
+int fiber_client_init(struct fiber_client_local* , struct fiber_data* );
+
+/* function to flush client local buffer */
 int fiber_client_flush(struct fiber_client_local* client);
+int fiber_client_deinit(struct fiber*);
 
 /* Function to set up a fiber data */
 int fiber_client_trampoline( struct fiber_client_local* , void*(*func)(void*) ,void* arg ,  struct ResultPayload* result_ptr );
-
-/* This is a blocking operation and will block till the result is ready
- * it is adviced to sue a void function return on a fucntion to aviod blocking 
- * */ 
 int fiber_result_join(struct ResultPayload* res);
 
+/* This is a blocking operation and will block till the result is ready
+ * it is adviced to use  fiber_result_join() to aviod blocking and return immediately 
+ * */ 
+int fiber_result_blocking_join(struct ResultPayload* res);
+
+/* Harvester functions */
 static void* launch_harvester(void* );
 void  hrvst_deinit(int);
 int hrvst_functions(struct Harvester* ); 
-static int __hrvst_fragmentation_internal_check(struct Harvester*); 
 
 //------------------------------------------------
 // HELPER FUNCTIONS 
-
-__attribute__((always_inline)) static inline  bool extract_bit_inaddr(uint64_t addr){
-	return (uint8_t)(((addr) & MASK_63BIT_L) >> 63ULL);
-}	
-__attribute__((always_inline)) static inline void*  swap_bit_inaddr(uint64_t addr){
-	return  (void*)(((addr) ^ MASK_63BIT_L )  | ((addr) & MASK_63BIT)) ;
-}
 
 __attribute__((noinline , cold)) void crash_fail(){
 	fprintf(stderr , "Error intilization ") ; 
@@ -212,10 +203,8 @@ __attribute__((noinline , cold)) void crash_fail_cpu(){
 }
 
 // random functions 
-static size_t random_xorshift();
+static __attribute__((always_inline)) inline size_t random_xorshift();
 
-/*Function defintions */
-/* RANDOM FUNCTION */
 
 
 /* FIBER FUNCTIONS */ 
