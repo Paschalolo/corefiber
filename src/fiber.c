@@ -23,7 +23,6 @@
 enum Fib_state_ID : uint8_t {
 	FIBST_RUNNING ,
 	FIBST_INQUEUE, 
-	FIBST_YIELDING,
 	FIBST_FINSHED 
 };
 enum Res_Mask : uint8_t{
@@ -46,73 +45,81 @@ enum Res_Mask : uint8_t{
 #define NO_OF_HARVESTERS (4ULL)
 
 /* NOTE : stack configuration can only get as big as 4GB*/
-#define STACK_SIZE_DEFAULT 64ULL * 1024ULL /* 64KB Default configuration */
+#define STACK_SIZE_DEFAULT 4ULL * 1024ULL /* 4KB Default configuration */
 #define STACK_SIZE (STACK_SIZE_DEFAULT)
+
+/* max number of fiber threads each Harvester can hold */
 #define QUEUE_NO 1024ULL
-#define QUEUE_SIZE (QUEUE_NO * 128ULL)
 
-#define LOCAL_BUF_MAX_CNT 20ULL 
-#define LOCAL_BUF_SZ (LOCAL_BUF_MAX_CNT * 128ULL) 
+/* Max count of internal buffer fiber threads before flushing 
+ * This could be tuned depending on the workload for heavy writing a more higher number 
+ * for less frequent writting a smaller number 
+ */
+#define LOCAL_BUF_MAX_NO (4ULL) ;
 
 
+// check the use case of this below after not sure yet ??????? 
 #define MASK_4KB (0xFFFULL)
 #define MASK_63BIT_L (0x8000000000000000ULL)
 #define MASK_63BIT (~MASK_63BIT_L)
 #define MASK_QUEUE_NO (QUEUE_NO - 1ULL)
+
+
 /* Struct Defintions */ 
 
 struct mpsc_queue{
-
-	/* Head written to by the scheduler 
-	 * NOTE : DUE to the large amoutn of producer this will cause great contention on the head_ atomic value and will sat		urate the buss local copy will be kept but also only the scheduler after collation of result from the producer cores w		ill write to this varaible 
-	 */ 
+	
+	/* producers write to head*/ 
 	alignas(HD_DESTRUCTIVE_INF_SZ) _Atomic(uint64_t) m_head_  ;
-	alignas(HD_DESTRUCTIVE_INF_SZ) _Atomic(uint64_t) m_commit_head_  ;
 	uint8_t m_mask_head ;
 
-	/* tail is consume and gooubled up by the consumer*/
+	/* tail is consumed by harvester */
 	alignas(HD_DESTRUCTIVE_INF_SZ) _Atomic(uint64_t) m_tail_ ;
-
-	alignas(HD_DESTRUCTIVE_INF_SZ) _Atomic(uint64_t) m_commit_tail_ ;
 	uint8_t m_mask_tail ;
 };
 
-/* This saves calle saved non volatile registers for the x86 Architecture and the OS ABI function rdi needed for the first argumnent  */
-struct  x86_registers {
-	size_t rdi ;
-	size_t rsp ; 
-	size_t rbp ; 
-	size_t rbx ; 
-	size_t r12 ; 
-	size_t r13 ; 
-	size_t r14 ; 
-	size_t r15 ; 
+/* Register setup function ABI  
+ * NOTE : varies per architecture 
+ * currently supported x86 and ARM64
+ * This implementation does not supports ABI stack calls 
+ */
+
+struct  registers_func_abi {
+	uint64_t m_rdi ;
+	uint64_t m_rsi ; 
+	uint64_t m_rdx ; 
+	uint64_t m_rcx ; 
+	uint64_t m_r8 ; 
+	uint64_t m_r9 ;
+
 };
 
-/* /#define DEFINE_RESULT(TypeName , DataType, Alignment ) \
-	struct TypeName{\
-		static_assert(sizeof(DataType) <= 64 , "The Data size is greatear than 64 byte alignement " );\
-		_Atomic(uint8_t) m_mask ; \
-		alignas(_Alignof(DataType)) DataType m_data ;\
-	};
-*/
+/* Generic function type convertor */
+typedef void (*generic_func_t)(void) ;
 
+union func_t {
+	void* m_ptr ;
+	generic_func_t m_f_ptr ;
+};
+/* Helps convert functions to void* type*/
+#define FUNC_TO_PTR(func) (((union func_t ){.m_f_ptr = (generic_func_t)(func)}).m_ptr)
 
+/* Use template arguments on the payload */
 struct ResultPayload{
 		_Atomic(uint8_t) m_mask ; 
-		alignas(_Alignof(size_t)) size_t m_data ;
+		/*Temporary data type for testing */ alignas(_Alignof(size_t)) size_t m_data ;
 };
 
 struct __attribute__((aligned(HD_DESTRUCTIVE_INF_SZ)))fiber_data{
-		void*(*m_func_addr)(void*) ; /* Adrress of function */
-		struct x86_registers m_registers ;
+		void* m_func_ptr ; 
+		struct registers_func_abi  m_registers ;
 		void* m_result ;
 		uint32_t m_stack_position;
 		uint8_t m_mask ; /* This contains the state of the function */
 	};
 
 static_assert(sizeof(struct fiber_data) == 128ULL , "size of fiber data is not 128");
-
+#define QUEUE_SIZE (QUEUE_NO * sizeof(struct fiber_data))
 
 
 
@@ -205,7 +212,7 @@ __attribute__((noinline , cold)) void crash_fail_cpu(){
 }
 
 // random functions 
-size_t xorshift();
+static size_t random_xorshift();
 
 /*Function defintions */
 /* RANDOM FUNCTION */
