@@ -118,7 +118,7 @@ struct __attribute__((aligned(HD_DESTRUCTIVE_INF_SZ)))fiber_data{
 
 static_assert(sizeof(struct fiber_data) == 128ULL , "size of fiber data is not 128");
 #define QUEUE_SIZE (QUEUE_NO * sizeof(struct fiber_data))
-
+#define TOTAL_ALL_QUEUE_SZ ((QUEUE_SIZE + 128ULL) * NO_OF_HARVESTERS)
 
 /* This simply holds the combo of the queue and the mpsc queue */
 struct fiber_que_types{
@@ -129,7 +129,7 @@ struct fiber_que_types{
 /*Fiber */
 struct __attribute__((aligned(HD_DESTRUCTIVE_INF_SZ))) fiber {
 	struct fiber_que_types m_queues_typs [NO_OF_HARVESTERS];
-	/* ?? honest dont know whats this si for */ pthread_t m_pids[NO_OF_HARVESTERS];
+	alignas(CACHE_LINE)pthread_t m_pids[NO_OF_HARVESTERS];
 
 };
 
@@ -157,7 +157,7 @@ struct __attribute__((aligned(CACHE_LINE))) fiber_client_local{
 
 struct __attribute__((aligned(CACHE_LINE)))lh_t { /* Launch harvester type*/
 	void* m_addr ;
-	struct mpsc_queue* m_info ;
+	struct mpsc_queue* m_mpsc_queue ;
 	uint16_t m_core ;
 };
 
@@ -200,33 +200,39 @@ __attribute__((noinline , cold)) void crash_fail(){
 __attribute__((noinline , cold)) void crash_fail_cpu(){
 	fprintf(stderr , "Failed to lock cpu : sorry  ") ; 
 	_exit(1) ;
+// #define DEFINE_HRVST_FUNCTIONS(ResultType , ResDataType)
 }
 
 // random functions 
 static __attribute__((always_inline)) inline size_t random_xorshift();
 
-
+static inline __attribute__((always_inline)) void MY_ASSERT([[maybe_unused]]void* ptr , [[maybe_unused]] const char* debug  ){
+	#ifdef DEBUG
+		if(!ptr){
+			fprintf(stderr , "Assertion failed at :%s \n" , debug );
+			exit(1);
+		}
+	#else 
+	#endif 
+}
 
 /* FIBER FUNCTIONS */ 
 void  fiber_init(struct fiber* fib  ){
-	if(!fib){crash_fail();}
-	
-	// Set up queues and result queuue memory space 
+	MY_ASSERT(fib, "Error intilization fiber init");
+	auto total_sz = TOTAL_ALL_QUEUE_SZ ;
+	void*  ptr = mmap(NULL , total_sz , PROT_READ | PROT_WRITE , MAP_ANONYMOUS | MAP_PRIVATE , -1 , 0);
+	if(ptr == NULL ) {
+		crash_fail();
+	}
+	void* ptr2 = aligned_alloc(_Alignof(struct mpsc_queue), ((sizeof(struct mpsc_queue) + 128ULL) * NO_OF_HARVESTERS) );
+	if(ptr == nullptr) {
+		crash_fail();
+	}
 	for(size_t i = 0 ; i < NO_OF_HARVESTERS ; i++){
-		void* ptr ;
-		ptr  = mmap(NULL, QUEUE_SIZE, PROT_READ | PROT_WRITE, MAP_ANONYMOUS | MAP_PRIVATE, -1, 0);
-		if(ptr == MAP_FAILED){
-			crash_fail();
-		}
-		fib->m_queue[i] = ptr ;
-		ptr = aligned_alloc(_Alignof(struct mpsc_queue), sizeof(struct mpsc_queue));
-		if(ptr == nullptr) {
-			crash_fail();
-		}
-		fib->m_queue_info[i] =	ptr ; 
+		fib->m_queues_typs[i].m_queue = ((unsigned char* )ptr + (i * (QUEUE_SIZE  + 128ULL))) ; 
+		fib->m_queues_typs[i].m_mpsc_que = (struct  mpsc_queue*)(((unsigned char*)ptr2) + ((sizeof(struct mpsc_queue) + 128ULL) * i )   );
 	}
 
-	// Set up the scheduler 
 	pthread_t pid ;
 	int ret ;
 	pthread_attr_t attr2 ;
@@ -237,13 +243,14 @@ void  fiber_init(struct fiber* fib  ){
 		if( pthread_attr_init(&attr2) < 0 ) {
 			crash_fail();
 		}
-		m_arg2.m_addr = (fib->m_queue[i]) ;
-		m_arg2.m_info = fib->m_queue_info[i];
+		m_arg2.m_addr = (fib->m_queues_typs[i].m_queue) ;
+		m_arg2.m_mpsc_queue = (fib->m_queues_typs->m_mpsc_que) ; 
 		m_arg2.m_core = (uint16_t)i;
-		m_arg2.m_pids = &(fib->m_pids[i]);
 		ret =pthread_create(&pid , &attr2 , &launch_harvester , (void*)&m_arg2);
-		if(ret <0 ) crash_fail() ; 
+		if(ret <0 ) crash_fail() ;
+		fib->m_pids[i] = pid ;
 		pthread_detach(pid);
+		pid ^= pid ;
 	}
 
 }
@@ -251,10 +258,10 @@ void  fiber_init(struct fiber* fib  ){
 
 int fiber_deinit(struct fiber* fib){
 	if(!fib ) return -1;
+	munlock(fib->m_queues_typs[0].m_queue,TOTAL_ALL_QUEUE_SZ );
+	munmap(fib->m_queues_typs[0].m_queue,TOTAL_ALL_QUEUE_SZ);
+	free(fib->m_queues_typs[0].m_mpsc_que );
 	for(size_t i = 0 ; i < NO_OF_HARVESTERS ; i++){
-		munlock(fib->m_queue[i], QUEUE_SIZE); 
-		munmap(fib->m_queue , QUEUE_SIZE);
-		free(fib->m_queue_info[i]);
 		pthread_kill(fib->m_pids[i],SIGUSR1 );
 	}
 	return  0;
@@ -336,6 +343,7 @@ static void* launch_harvester(void* arg){
 	CPU_SET(args->m_core, &cpu_set);
 	pthread_t pid = pthread_self();
 	*args->m_pids = pid ;
+// #define DEFINE_HRVST_FUNCTIONS(ResultType , ResDataType)
 	// lock core
 	ret =  pthread_setaffinity_np(pid , sizeof(cpu_set_t) , &cpu_set);
 
@@ -396,7 +404,6 @@ void  hrvst_deinit(int){
 static __attribute__((noinline)) int __hrvst_fill_local_harvester_queue();
 
 
-// #define DEFINE_HRVST_FUNCTIONS(ResultType , ResDataType)
 int hrvst_functions(struct Harvester* hrv){
 	if(hrv->m_tail_rem_idx == 0 ){
 		__hrvst_fill_local_harvester_queue();
