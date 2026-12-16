@@ -55,7 +55,7 @@ enum Res_Mask : uint8_t{
  * This could be tuned depending on the workload for heavy writing a more higher number 
  * for less frequent writting a smaller number 
  */
-#define LOCAL_BUF_MAX_NO (4ULL) ;
+#define LOCAL_BUF_MAX_NO (4ULL) 
 
 
 // check the use case of this below after not sure yet ??????? 
@@ -119,6 +119,7 @@ struct __attribute__((aligned(HD_DESTRUCTIVE_INF_SZ)))fiber_data{
 static_assert(sizeof(struct fiber_data) == 128ULL , "size of fiber data is not 128");
 #define QUEUE_SIZE (QUEUE_NO * sizeof(struct fiber_data))
 #define TOTAL_ALL_QUEUE_SZ ((QUEUE_SIZE + 128ULL) * NO_OF_HARVESTERS)
+#define LOCAL_BUF_SZ (LOCAL_BUF_MAX_NO * (sizeof(struct fiber_data)))
 
 /* This simply holds the combo of the queue and the mpsc queue */
 struct fiber_que_types{
@@ -168,11 +169,11 @@ void  fiber_init(struct fiber* );
 int fiber_deinit(struct fiber*) ;
 
 /* Fiber client*/
-int fiber_client_init(struct fiber_client_local* , struct fiber_data* );
+int fiber_client_init(struct fiber_client_local* , struct fiber* );
 
 /* function to flush client local buffer */
 int fiber_client_flush(struct fiber_client_local* client);
-int fiber_client_deinit(struct fiber*);
+int fiber_client_deinit(struct fiber_client_local*);
 
 /* Function to set up a fiber data */
 int fiber_client_trampoline( struct fiber_client_local* , void*(*func)(void*) ,void* arg ,  struct ResultPayload* result_ptr );
@@ -257,7 +258,7 @@ void  fiber_init(struct fiber* fib  ){
 
 
 int fiber_deinit(struct fiber* fib){
-	if(!fib ) return -1;
+	MY_ASSERT(fib , "fiber_deinit failed");
 	munlock(fib->m_queues_typs[0].m_queue,TOTAL_ALL_QUEUE_SZ );
 	munmap(fib->m_queues_typs[0].m_queue,TOTAL_ALL_QUEUE_SZ);
 	free(fib->m_queues_typs[0].m_mpsc_que );
@@ -268,20 +269,30 @@ int fiber_deinit(struct fiber* fib){
 }
 
 
-int fiber_client_init(struct fiber* fib, struct fiber_client_local* local  ){
-	if(!fib  && !local)return -1;
-	local->m_current_id = 0 ;
-	local->m_addr = (fib->m_queue);
-	local->mqueue_info = fib->m_queue_info;
-	local->m_head_idx = 0 ; 
-	local->m_tail_idx = 0 ;
+int fiber_client_init(struct fiber_client_local* local  , struct fiber* fib_){
+	MY_ASSERT(local , "fiber_client_inti"); 
+	MY_ASSERT(fib_ , "fiber_client_init ");
+	local->m_que_type = (fib_->m_queues_typs);
+	void* ptr = aligned_alloc(_Alignof(struct fiber_data), LOCAL_BUF_SZ);
+	if(ptr == NULL ) {
+	 	return -1 ;  /* make a goood exit later */
+	}
+	local->m_current_id = 0 ; 
 	local->m_internal_buf_cnt = 0 ;
+
 	return 0;
 }
-__attribute__((noinline)) int __fiber__flush_and_get_local_queue_synchronization_(struct fiber_client_local* loc){
-	fiber_client_flush(loc);	
-	return 0;
+
+int fiber_client_deinit(struct fiber_client_local* local){
+	MY_ASSERT(local, "fiber_client_deinit")	; 
+	int ret = fiber_client_flush(local);
+	if(ret < 0 ) {
+		return  -1  ;
+	}
+	free(local->m_local_copy_buf);
+	return 0 ;
 }
+
 
 int fiber_client_flush(struct fiber_client_local* client ){
 	auto count = client->m_internal_buf_cnt;
