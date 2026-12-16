@@ -165,7 +165,6 @@ struct __attribute__((aligned(CACHE_LINE)))lh_t { /* Launch harvester type*/
 void  fiber_init(struct fiber* ); 
 int fiber_deinit(struct fiber*) ;
 int fiber_switch(struct fiber_data* , struct fiber_data*) ; 
-int fiber_yield();
 
 /* FIber client*/
 int fiber_client_init(struct fiber* , struct fiber_client_local*);
