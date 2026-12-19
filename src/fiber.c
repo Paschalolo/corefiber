@@ -298,7 +298,7 @@ top:
 		uint64_t head__ = atomic_load_explicit(&(mps_queue->m_head_) ,memory_order_relaxed);
 		uint64_t tail__ = atomic_load_explicit(&(mps_queue->m_tail_) ,memory_order_relaxed);
 		/* check if queue is full */
-		if((head__ & MASK_QUEUE_NO) == (tail__ & MASK_QUEUE_NO)){
+		if((head__ != tail__ ) && ((head__ & MASK_QUEUE_NO) == (tail__ & MASK_QUEUE_NO))){
 			// handle repition for repeat
 			#if defined (__x86_64__)
 			_mm_pause();

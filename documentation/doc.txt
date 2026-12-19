@@ -2,6 +2,10 @@
 Building a high-throughput, low-latency C fiber scheduling engine designed for 3M+ requests per second without central locks, global scheduler threads, or shared-bus thrashing. Every choice aligns data structures, memory barriers, and queue topologies with CPU caches, prefetchers, and coherence traffic.
 This document outlines the end-to-end architectural blueprint for your high-throughput, low-latency C-based fiber scheduling engine. The runtime is engineered around first-principles mechanical sympathy: eliminating central bottlenecks, maximizing cache-line efficiency, and leveraging decentralized work-stealing to saturate physical CPU cores.
 
+
+// New document 
+SPSC documentation
+single producer single consumers
 ---
 
 ## 1. Thread-Per-Core Topology & Execution Model
