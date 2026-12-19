@@ -1,5 +1,8 @@
 
 #define _GNU_SOURCE
+#if defined(__x86_64__)
+#include <immintrin.h>
+#endif 
 #include <assert.h>
 #include <unistd.h>
 #include <signal.h>
@@ -51,6 +54,7 @@ enum Res_Mask : uint8_t{
 /* max number of fiber threads each Harvester can hold */
 #define QUEUE_NO 1024ULL
 
+#define MASK_QUEUE_NO (QUEUE_NO - 1ULL)
 /* Max count of internal buffer fiber threads before flushing 
  * This could be tuned depending on the workload for heavy writing a more higher number 
  * for less frequent writting a smaller number 
@@ -58,11 +62,6 @@ enum Res_Mask : uint8_t{
 #define LOCAL_BUF_MAX_NO (4ULL) 
 
 
-// check the use case of this below after not sure yet ??????? 
-#define MASK_4KB (0xFFFULL)
-#define MASK_63BIT_L (0x8000000000000000ULL)
-#define MASK_63BIT (~MASK_63BIT_L)
-#define MASK_QUEUE_NO (QUEUE_NO - 1ULL)
 
 
 /* Struct Defintions */ 
@@ -84,13 +83,9 @@ struct mpsc_queue{
  * This implementation does not supports ABI stack calls 
  */
 
+// remove haqve only void* 
 struct  registers_func_abi {
 	uint64_t m_rdi ;
-	uint64_t m_rsi ; 
-	uint64_t m_rdx ; 
-	uint64_t m_rcx ; 
-	uint64_t m_r8 ; 
-	uint64_t m_r9 ;
 
 };
 
@@ -272,7 +267,7 @@ int fiber_deinit(struct fiber* fib){
 int fiber_client_init(struct fiber_client_local* local  , struct fiber* fib_){
 	MY_ASSERT(local , "fiber_client_inti"); 
 	MY_ASSERT(fib_ , "fiber_client_init ");
-	local->m_que_type = (fib_->m_queues_typs);
+	local->m_que_type = &(fib_->m_queues_typs[0]);
 	void* ptr = aligned_alloc(_Alignof(struct fiber_data), LOCAL_BUF_SZ);
 	if(ptr == NULL ) {
 	 	return -1 ;  /* make a goood exit later */
@@ -295,24 +290,26 @@ int fiber_client_deinit(struct fiber_client_local* local){
 
 
 int fiber_client_flush(struct fiber_client_local* client ){
-	auto count = client->m_internal_buf_cnt;
-	auto rand_id /* we get a random victim selector to distrubute the data*/= xorshift() % NO_OF_HARVESTERS;
-	struct mpsc_queue* queue_info_ptr = client->mqueue_info[rand_id];
-	auto mask_cons = queue_info_ptr[rand_id].m_mask_tail; 
-	auto cons_real  = queue_info_ptr[rand_id].m_tail_;
-	struct fiber_data* queue_buf = (struct fiber_data*)client->m_addr[rand_id] ;
-	auto pos_ = atomic_fetch_add_explicit(&(queue_info_ptr[rand_id].m_head_) ,count , memory_order_release);
-	uint64_t res ;
-	bool overflow = __builtin_uaddl_overflow(pos_ , count , &res);
-	pos_ = pos_ & MASK_QUEUE_NO ;
-	// handle edge case if size is greater than buffer space left
-	if((pos_ + count) >= QUEUE_NO){
+	if(client->m_internal_buf_cnt > 0 ){
+top:
+		size_t idx = random_xorshift() ; 
+		struct mpsc_queue* mps_queue = client->m_que_type[idx].m_mpsc_que;
+		void* m_actual_queue = client->m_que_type[idx].m_queue;
+		uint64_t head__ = atomic_load_explicit(&(mps_queue->m_head_) ,memory_order_relaxed);
+		uint64_t tail__ = atomic_load_explicit(&(mps_queue->m_tail_) ,memory_order_relaxed);
+		/* check if queue is full */
+		if((head__ & MASK_QUEUE_NO) == (tail__ & MASK_QUEUE_NO)){
+			// handle repition for repeat
+			#if defined (__x86_64__)
+			_mm_pause();
+			#endif
+			/* IMplement a backoff mechanism here */
+			goto top ;
+		}
 		
+		atomic_thread_fence(memory_order_acq_rel);
 	}
-	memcpy((void*)&(queue_buf[pos_]) , (void*)(client->m_local_copy_buf) , sizeof(struct fiber_data) * count );
-	atomic_fetch_add_explicit(&(queue_info_ptr[rand_id].m_commit_head_) ,count , memory_order_release);
-	client->m_internal_buf_cnt = 0 ;
-	return 0;
+	return -2; /* client is 0*/
 }
 
 int fiber_client_trampoline( struct fiber_client_local* local  , void*(*func)(void*) , void* arg , struct ResultPayload* result_ptr ){
