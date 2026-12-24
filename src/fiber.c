@@ -29,7 +29,9 @@ enum Fib_state_ID : uint8_t {
 	FIBST_INQUEUE, 
 	FIBST_FINSHED 
 };
-enum Res_Mask : uint8_t{
+
+/* The result mask */
+enum RES_Mask : uint8_t{
 	RES_NOT_READY = 0x00 , 
 	RES_IS_READY = 0x01,
 };
@@ -93,13 +95,15 @@ struct  registers_func_abi {
 
 /* Generic function type convertor */
 typedef void (*generic_func_t)(void) ;
-
+typedef void* (*real_func) (void*) ;
 union func_t {
 	void* m_ptr ;
 	generic_func_t m_f_ptr ;
 };
 /* Helps convert functions to void* type*/
 #define FUNC_TO_PTR(func) (((union func_t ){.m_f_ptr = (generic_func_t)(func)}).m_ptr)
+/* helps convert ptr to func */
+#define PTR_TO_FUNC(ptr) (real_func)(((union func_t ){.m_ptr = (void*)(func)}).m_f_ptr)
 
 /* Use template arguments on the payload */
 struct ResultPayload{
@@ -167,7 +171,6 @@ struct __attribute__((aligned(CACHE_LINE))) fiber_client_local{
 	struct fiber_que_types m_que_type ;
 	size_t  m_current_id ;
 	void* m_global_request_station;
-	uint64_t m_prod_local ;
 	uint64_t m_cons_local ;
 	uint32_t m_last_idx;
 	int16_t m_id ;
@@ -194,7 +197,7 @@ int fiber_client_reserve_check() ; /* name could be changed soon */
 int fiber_client_deinit(struct fiber_client_local*);
 
 /* Function to set up a fiber data */
-int fiber_client_trampoline( struct fiber_client_local* , void*(*func)(void*) ,void* arg ,  struct ResultPayload* result_ptr );
+int fiber_client_trampoline( struct fiber_client_local* , void*(* func)(void*),void* arg ,  struct ResultPayload* result_ptr );
 int fiber_result_join(struct ResultPayload* res);
 
 /* This is a blocking operation and will block till the result is ready
@@ -310,7 +313,6 @@ int fiber_client_init(struct fiber_client_local* local  , struct fiber* fib_){
 	uint8_t id = fiber_client_id_genrator();
 	local->m_last_idx = 0;
 	local->m_global_request_station = fib_->m_reservation_station_;
-	local->m_prod_local = 0 ; 
 	local->m_cons_local = 0 ; 
 	if(id >= NO_OF_HARVESTERS){
 		local->m_id = -1 ;	
@@ -339,7 +341,6 @@ int64_t  fiber_client_recoupe(struct fiber_client_local* client ){
 			return -2; 
 		}else {
 			client->m_cons_local = cons_ ; 
-			client->m_prod_local = prod_ ;
 		}	
 	}else {
 		size_t id  = random_xorshift() % NO_OF_HARVESTERS;
@@ -351,18 +352,21 @@ int64_t  fiber_client_recoupe(struct fiber_client_local* client ){
 	return -1;
 }
 
-int fiber_client_trampoline( struct fiber_client_local* local  , void*(*func)(void*) , void* arg , struct ResultPayload* result_ptr ){
-	if(!local)return -1;
-	uint32_t pos_int_buf = local->m_internal_buf_cnt;
-	struct fiber_data* local_buf_ptr = (struct fiber_data*)local->m_local_copy_buf ;
-	if(pos_int_buf == LOCAL_BUF_MAX_CNT ){
-		__fiber__flush_and_get_local_queue_synchronization_(local);
+int fiber_client_trampoline( struct fiber_client_local* local  , void*(*func)(void*)  , void* arg , struct ResultPayload* result_ptr ){
+	uint64_t prod_ = atomic_load_explicit(&(local->m_que_type.m_spsc_que->m_producer_) , memory_order_relaxed); 
+	prod_ = prod_ & MASK_QUEUE_NO ; 
+
+	if((local->m_cons_local & MASK_QUEUE_NO)  == prod_){
+		int64_t ret = fiber_client_recoupe(local); 
+		if (ret == -1){
+			return -1 ;
+		}
 	}
-	local_buf_ptr[pos_int_buf].m_func_addr = func ; 
-	local_buf_ptr[pos_int_buf].m_registers.rdi = (size_t) arg;
-	local_buf_ptr[pos_int_buf].m_result = (void*) result_ptr;
-	local_buf_ptr[pos_int_buf].m_mask = FIBST_INQUEUE ;
-	local->m_internal_buf_cnt++;
+	struct fiber_data* fib_data =  (struct fiber_data*)((unsigned char* )local->m_que_type.m_queue + (sizeof(struct fiber_data) * prod_ )) ; 
+
+	fib_data->m_func_ptr = FUNC_TO_PTR(func);
+	fib_data->m_registers.m_first_arg_ = (uint64_t)(arg);
+	fib_data->m_result = result_ptr ;
 	return 0;
 }
 
@@ -371,13 +375,20 @@ int fiber_result_join(struct ResultPayload* res){
 	return (mask == RES_IS_READY);  
 }
 
-static thread_local struct Harvester* ptr_local_harvester;
-static void* launch_harvester(void* arg){
-	if(!arg) return NULL ;
-	struct Harvester local_harvester ;
-	ptr_local_harvester = &local_harvester;
-	struct sigaction sig  = {0};
+int fiber_result_blocking_join(struct ResultPayload* res){
+	while (atomic_load_explicit(&(res->m_mask) , memory_order_relaxed) != RES_IS_READY){
+		#if defined(__x86_64__)
+		_mm_pause();
+		#endif 
+	}
+	return 0;
+}
 
+
+static void* launch_harvester(void* arg){
+	MY_ASSERT(arg, "Launch harvester ");
+	struct sigaction sig  = {0};
+	struct Harvester local_harvester ;
 	sig.sa_handler = &hrvst_deinit;
 	if(sigaction(SIGUSR1,&sig, NULL ) == -1){
 		crash_fail();
@@ -389,16 +400,20 @@ static void* launch_harvester(void* arg){
 	
 	CPU_SET(args->m_core, &cpu_set);
 	pthread_t pid = pthread_self();
-	*args->m_pids = pid ;
-// #define DEFINE_HRVST_FUNCTIONS(ResultType , ResDataType)
 	// lock core
 	ret =  pthread_setaffinity_np(pid , sizeof(cpu_set_t) , &cpu_set);
 
 	if(ret != 0 ){
 		crash_fail_cpu();	
 	}
-	local_harvester.m_queue_info = args->m_info;
+	local_harvester.m_id = (uint8_t)args->m_core ;
+	local_harvester.m_queue_info = args->m_spsc_queue;
+	local_harvester.m_queue = args->m_addr ;
+	local_harvester.m_request_st_ = args->m_request_station ; 
+	local_harvester.m_local_request_st_ = (struct Request_station*)((char*)local_harvester.m_request_st_ + ((size_t)args->m_core * (REQUEST_STATION_SIZE + _Alignof(struct Request_station)))); 
 	/*set up stack */ 
+
+
 	/* stack default to 64KB*/
 	auto ptr = mmap(NULL , STACK_SIZE , PROT_READ| PROT_WRITE , MAP_ANONYMOUS | MAP_PRIVATE , -1 , 0 );
 	if(ptr == MAP_FAILED) {
@@ -409,39 +424,17 @@ static void* launch_harvester(void* arg){
 	if(ret == -1){
 		crash_fail();
 	}
-	// Perfrom hot looping here 
-	// lock memery
-	ret = mlock(args->m_addr , QUEUE_SIZE);
-	if(ret == -1){
-		crash_fail();
-	}
-	// Perfrom hot looping here 
-	local_harvester.m_queue = args->m_addr ; 
-	/*Set up local copy buffer */
-	ptr = mmap(NULL ,LOCAL_BUF_SZ , PROT_READ| PROT_WRITE , MAP_ANONYMOUS | MAP_PRIVATE , -1 , 0 );
-	if(ptr == MAP_FAILED) {
-		crash_fail();
-	}
-	if(ptr == MAP_FAILED){crash_fail();}
-	local_harvester.m_local_copy_buf = ptr;
-	local_harvester.m_stack_pos = (uint64_t)STACK_SIZE;  
-	local_harvester.m_tail_idx= 0 ; 
-	local_harvester.m_head_idx = 0 ; 
-	local_harvester.m_tail_rem_idx = 0 ;
-	local_harvester.mask = 0x00 ;
+	local_harvester.m_prod_idx = atomic_load_explicit(&(local_harvester.m_queue_info->m_producer_) , memory_order_relaxed) ; /* replace with global lotion */
+	local_harvester.m_rem_idx_ = 0 ; 
 
-	while(true){}	
+	while(true){
+		hrvst_functions(&local_harvester);	
+	}	
 	return NULL ;
 }
 
 // This si signal to kill the Harvester threads
 void  hrvst_deinit(int){
-	auto ptr_stack = ptr_local_harvester->m_stack;
-	auto ptr_local =ptr_local_harvester->m_local_copy_buf ; 
-	munlock(ptr_stack , STACK_SIZE);
-	munlock(ptr_local , LOCAL_BUF_SZ);
-	munmap(ptr_stack , STACK_SIZE) ;
-	munmap(ptr_local,LOCAL_BUF_SZ );
 	pthread_kill(pthread_self(), SIGKILL);
 }
 /* function fills the local consumer count from the global consumer count 
