@@ -344,10 +344,11 @@ int64_t  fiber_client_recoupe(struct fiber_client_local* client ){
 	}else {
 		size_t id  = random_xorshift() % NO_OF_HARVESTERS;
 		// put work request in reservation station 
-		struct Request_station* req_station =(struct Request_station*)((char*)client->m_global_request_station +( id *  (REQUEST_STATION_SIZE + _Alignof(struct Request_station) )));
-
+		//struct Request_station* req_station =(struct Request_station*)((char*)client->m_global_request_station +( id *  (REQUEST_STATION_SIZE + _Alignof(struct Request_station) )));
+		return 0;
 
 	}
+	return -1;
 }
 
 int fiber_client_trampoline( struct fiber_client_local* local  , void*(*func)(void*) , void* arg , struct ResultPayload* result_ptr ){
