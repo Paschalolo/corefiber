@@ -59,22 +59,19 @@ enum Res_Mask : uint8_t{
  * This could be tuned depending on the workload for heavy writing a more higher number 
  * for less frequent writting a smaller number 
  */
-#define LOCAL_BUF_MAX_NO (4ULL) 
 
 
 
 
 /* Struct Defintions */ 
 
-struct mpsc_queue{
+struct spsc_queue{
 	
 	/* producers write to head*/ 
-	alignas(HD_DESTRUCTIVE_INF_SZ) _Atomic(uint64_t) m_head_  ;
-	uint8_t m_mask_head ;
+	alignas(HD_DESTRUCTIVE_INF_SZ) _Atomic(uint64_t) m_producer_  ;
 
 	/* tail is consumed by harvester */
-	alignas(HD_DESTRUCTIVE_INF_SZ) _Atomic(uint64_t) m_tail_ ;
-	uint8_t m_mask_tail ;
+	alignas(HD_DESTRUCTIVE_INF_SZ) _Atomic(uint64_t) m_consumer_ ;
 };
 
 /* Register setup function ABI  
@@ -85,7 +82,7 @@ struct mpsc_queue{
 
 // remove haqve only void* 
 struct  registers_func_abi {
-	uint64_t m_rdi ;
+	uint64_t m_first_arg_ ; /* void* argumnet */
 
 };
 
@@ -112,15 +109,24 @@ struct __attribute__((aligned(HD_DESTRUCTIVE_INF_SZ)))fiber_data{
 	};
 
 static_assert(sizeof(struct fiber_data) == 128ULL , "size of fiber data is not 128");
+
 #define QUEUE_SIZE (QUEUE_NO * sizeof(struct fiber_data))
 #define TOTAL_ALL_QUEUE_SZ ((QUEUE_SIZE + 128ULL) * NO_OF_HARVESTERS)
-#define LOCAL_BUF_SZ (LOCAL_BUF_MAX_NO * (sizeof(struct fiber_data)))
 
-/* This simply holds the combo of the queue and the mpsc queue */
+/* This simply holds the combo of the queue and the spsc queue */
 struct fiber_que_types{
 	void* m_queue;
-	struct mpsc_queue* m_mpsc_que ;
+	struct spsc_queue* m_mpsc_que ;
 };
+
+
+/* This is a station where work is requested for work stealing */
+struct __attribute__((aligned(HD_DESTRUCTIVE_INF_SZ))) Request_station {
+	uint8_t m_state_mask ; /* state of reservation station */
+	uint64_t m_position ;  
+	uint64_t m_size;
+};
+
 
 /*Fiber */
 struct __attribute__((aligned(HD_DESTRUCTIVE_INF_SZ))) fiber {
@@ -168,6 +174,7 @@ int fiber_client_init(struct fiber_client_local* , struct fiber* );
 
 /* function to flush client local buffer */
 int fiber_client_flush(struct fiber_client_local* client);
+int fiber_client_reserve_check() ; /* name could be changed soon */
 int fiber_client_deinit(struct fiber_client_local*);
 
 /* Function to set up a fiber data */
