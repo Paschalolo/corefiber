@@ -437,34 +437,10 @@ static void* launch_harvester(void* arg){
 void  hrvst_deinit(int){
 	pthread_kill(pthread_self(), SIGKILL);
 }
-/* function fills the local consumer count from the global consumer count 
- * It will check if queue is full or empty and returns results based on the state of the queue 
- *  is returned on pass and -1 for error other functions for more serious cases 
- * */
-static __attribute__((noinline)) int __hrvst_fill_local_harvester_queue();
 
 
 int hrvst_functions(struct Harvester* hrv){
-	if(hrv->m_tail_rem_idx == 0 ){
-		__hrvst_fill_local_harvester_queue();
-		// possible return -1
-	}
-	auto queue_ptr =  
-	auto tail = hrv->m_tail_idx;
-	auto stack_ptr = hrv->m_stack;
-	auto stk_pos = hrv->m_stack_pos ;
-	struct fiber_data* ptr = (struct fiber_data*)(hrv->m_queue);
-	void*  first_arg = (void*)(ptr[tail].m_registers.rdi) ;
-	if(/*change*/ first_arg == NULL){/*check if mask is fresh runnign*/
-		atomic_store_explicit(&( ((struct ResultPayload*)(ptr[tail].m_result))->m_mask) ,FIBST_RUNNING , memory_order_release );
-		void* res = ptr[tail].m_func_addr(first_arg);
-		((struct ResultPayload*)(ptr[tail].m_result))->m_data = (size_t)res;
-		atomic_store_explicit(&( ((struct ResultPayload*)(ptr[tail].m_result))->m_mask) ,FIBST_FINSHED , memory_order_release );
-		hrv->m_tail_rem_idx--;
-		return 0;
-	}else if ((size_t)first_arg == 90)/* this si for yielkded function resuming */{
-	}
-		return 0;
+
 } 
 
 int main(){
