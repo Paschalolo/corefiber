@@ -41,16 +41,34 @@ struct __attribute__((aligned(32))) fiber_data {
 	void* m_result_ptr ;
 };
 /* Fiber queue */
-struct FIber_Queue {
+struct Fiber_Queue {
 	alignas(HD_INFERENCE_SZ) uint64_t m_producer_idx_  ; 
 	alignas(HD_INFERENCE_SZ) uint64_t m_harvester_idx_  ;
-	alignas(HD_INFERENCE_SZ) uint64_t m_cached_harvester_idx_ ;
-	void* m_queue_;
-	uint8_t m_draining ;
 
 };
-sturct Harvester {};
 
+struct __attribute__((aligned(CACHE_LINE))) fiber_client_local{
+	struct Fiber_Queue* m_fiber_queue_;
+	void* m_queue_;
+	uint64_t m_cached_harvester_idx_ ;
+	uint8_t m_draining ;
+	uint8_t m_slot_id;
+};
+
+struct Harvester {
+	void* m_stack ; 
+	uint64_t m_stack_pos ; 
+	uint64_t m_cached_producer_idx ;
+};
+
+// Functions 
+int fiber_init(struct Fiber*) ; 
+int fiber_deinit(struct Fiber* );
+
+fiber_client ; 
+fiber_client_deinit; 
+fiber_client_add(); 
+fiber_client 
 
 int main(){
 
