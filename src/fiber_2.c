@@ -6,11 +6,13 @@
 #endif
 
 #include <sys/mman.h>
+#include <stdatomic.h>
 #include <stdint.h>
 #include <signal.h>
 #include <stdio.h>
 #include <fcntl.h>
 #include <pthread.h>
+#include <limits.h>
 // MACRO DEINITIONS 
 
 /* Harvester are the consumers of the fiber workload here */
@@ -50,10 +52,10 @@ struct Fiber_Queue {
 };
 struct Fiber {
 	/* The free slots available in the function */
-	alignas(HD_INFERENCE_SZ) uint64_t m_free_slot_mask ;
+	alignas(HD_INFERENCE_SZ) _Atomic(uint64_t) m_free_slot_mask ;
 
 	/* The mask of the non empty slots these are producer queue that are killed but thier queue still has work  */
-	alignas(HD_INFERENCE_SZ) uint64_t m_non_empty_slots ;
+	alignas(HD_INFERENCE_SZ) _Atomic(uint64_t) m_non_empty_slots ;
 	
 	alignas(HD_INFERENCE_SZ) void* m_queues[NO_OF_FIB_CLIENT_QUEUES];
 	pthread_t m_pids[NO_OF_HARVESTER] ; 
@@ -71,7 +73,9 @@ struct __attribute__((aligned(32))) fiber_data {
 #define TOTAL_QUEUE_SZ ((QUEUE_SZ + 128ULL) * NO_OF_FIB_CLIENT_QUEUES ) 
 struct __attribute__((aligned(CACHE_LINE))) fiber_client_local{
 	struct Fiber_Queue* m_fiber_queue_;
+	struct Fiber_Queue* m_overflow_fiber_queue_;
 	void* m_queue_;
+	void* m_overflow_queue;
 	uint64_t m_cached_harvester_idx_ ;
 	uint8_t m_draining ;
 	uint8_t m_slot_id;
@@ -102,7 +106,7 @@ int fiber_client_init(struct fiber_client_local* , struct Fiber*) ;
 int fiber_client_deinit(struct fiber_client_local*); 
 int fiber_client_trampoline(struct fiber_client_local* , void* (*func)(void*) , void* arg ); 
 int fiber_result_join(struct fiber_client_local* , struct Fiber_Result*); 
-int fiber_result_blockign_join(struct fiber_client_local* , struct Fiber_Result*);
+int fiber_result_blocking_join(struct fiber_client_local* , struct Fiber_Result*);
 
 void*  hrvst_init(void* ) ; 
 int hrvst_deinit(struct Harvester*) ;
@@ -170,6 +174,44 @@ int fiber_deinit(struct Fiber* fib){
 
 	return  0 ;
 }
+
+int fiber_client_init(struct fiber_client_local* local  , struct Fiber*fib) {
+	MY_DEB_ASSERT(local, "FIb client init");
+	MY_DEB_ASSERT(fib, "FIb client init");
+	// find position
+	uint64_t desired ;
+	uint64_t cur_slot_msk ;
+	uint64_t pos_id ;
+	cur_slot_msk = atomic_load_explicit(&(fib->m_free_slot_mask) , memory_order_acquire);
+	do{
+		size_t pos = (size_t)  __builtin_clzl(cur_slot_msk);
+		pos_id = (64ULL - pos ) ;
+		 desired = cur_slot_msk | (0x1ULL << pos_id);
+		 if(pos == UINT64_MAX ){
+			return -1;
+		 }
+	}while (!atomic_compare_exchange_strong_explicit(&(fib->m_free_slot_mask),&cur_slot_msk, desired , memory_order_release , memory_order_relaxed));
+
+	local->m_slot_id = (uint8_t)pos_id ;
+	local->m_fiber_queue_ = &(fib->m_fiber_queue[pos_id]);
+	local->m_overflow_fiber_queue_ = &(fib->m_fiber_queue[0]);
+	local->m_queue_ = fib->m_queues[pos_id];
+	local->m_overflow_queue = &(fib->m_fiber_queue[0]);
+	local->m_cached_harvester_idx_ = 0 ;
+	local->m_draining = 0 ; 
+	return 0;
+}
+
+int fiber_client_deinit([[maybe_unused]]struct fiber_client_local* local ){
+	return 0;
+}
+
+int fiber_client_trampoline(struct fiber_client_local* , void* (*func)(void*) , void* arg ){} 
+
+int fiber_result_join(struct fiber_client_local* , struct Fiber_Result*){}
+
+int fiber_result_blocking_join(struct fiber_client_local* , struct Fiber_Result*){}
+
 int main(){
 
 	return 0;
