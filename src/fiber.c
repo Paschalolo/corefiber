@@ -87,23 +87,22 @@ struct spsc_queue{
  * This implementation does not supports ABI stack calls 
  */
 
-// remove haqve only void* 
 struct  registers_func_abi {
-	uint64_t m_first_arg_ ; /* void* argumnet */
+	uint64_t m_rdi_ ; /* void* argumnet */
 
 };
 
 /* Generic function type convertor */
-typedef void (*generic_func_t)(void) ;
-typedef void* (*real_func) (void*) ;
+typedef void* (*generic_func_t)(void*) ;
 union func_t {
 	void* m_ptr ;
 	generic_func_t m_f_ptr ;
 };
 /* Helps convert functions to void* type*/
 #define FUNC_TO_PTR(func) (((union func_t ){.m_f_ptr = (generic_func_t)(func)}).m_ptr)
+
 /* helps convert ptr to func */
-#define PTR_TO_FUNC(ptr) (real_func)(((union func_t ){.m_ptr = (void*)(func)}).m_f_ptr)
+#define PTR_TO_FUNC(ptr) (((union func_t ){.m_ptr = (void*)(func)}).m_f_ptr)
 
 /* Use template arguments on the payload */
 struct ResultPayload{
@@ -123,6 +122,8 @@ static_assert(sizeof(struct fiber_data) == 128ULL , "size of fiber data is not 1
 #define TOTAL_ALL_QUEUE_SZ ((QUEUE_SIZE + 128ULL) * NO_OF_HARVESTERS)
 
 static_assert((NO_OF_HARVESTERS < 255ULL), "Overflow issue queue can only scale to 255 threads");
+
+
 /* This simply holds the combo of the queue and the spsc queue */
 struct fiber_que_types{
 	void* m_queue;
@@ -141,6 +142,7 @@ struct __attribute__((aligned(HD_DESTRUCTIVE_INF_SZ))) Request_station {
 
 #define REQUEST_STATION_SIZE (sizeof(struct Request_station) * NO_OF_HARVESTERS )
 #define TOTAL_REQ_STATION_SZ ((REQUEST_STATION_SIZE + _Alignof(struct Request_station)) * NO_OF_HARVESTERS)
+
 /*Fiber */
 struct __attribute__((aligned(HD_DESTRUCTIVE_INF_SZ))) fiber {
 	struct fiber_que_types m_queues_typs [NO_OF_HARVESTERS];
