@@ -1,0 +1,41 @@
+
+
+The optimal archietcture for this is dynamic slot leased spmc quue engine with a shared mpmsc overflow fallback queue 
+
+
+this design combines all optimixatuib zero cas in hot path on the producer fast path , zero consumer station i.e consumer have acecss to all queueus and amortize using batching across any p: c ratio so 1: 4 , 4: 4 , 8 : 4 . 
+Note max count of queu is 64 ocres. It allows 0(1) lookup active quueu discovery via bitmasks , amortized batching on the consumer side and lock free dynamic producer spawingin / exiting at runtime 
+
+
+Clobal Registyry 
+	free slot mask : uint64_t 
+	non_empty_mask ; uint64_t ; mask for draining to check  
+	overflow_queue ; if queue is full fallback shared fallback if queue is full / it goes to the overflow quue if > 64 thread count 
+
+Private queue 
+Queue ; note dedicated to each producer 
+	producer 
+	cached_consumer 
+	draining 
+	head 
+	buffer[cap] ; power of two ring buffer 
+
+
+core lifecycle 
+on thread_start reigster producer 
+	it claim a slot on the free slot mask 
+	saves p in thread_local int slot id
+	if all 64 slots busy the thread routes to the overflow quueue 
+
+on thread_ exit 
+	if queue is empty freee space in free slot mask 
+	if remians set non_empty_mask to draining 
+	
+	producer fast path check local cacj ecompare and laod if full to see
+	write payload to end and execute an incremntation 
+	only if quue was previously empty set non empty mask 
+
+	consumer drain path pop batch 
+	staggered discovert 
+	specualtive batch read of head 
+
