@@ -10,7 +10,9 @@ Note max count of queu is 64 ocres. It allows 0(1) lookup active quueu discovery
 Clobal Registyry 
 	free slot mask : uint64_t 
 	non_empty_mask ; uint64_t ; mask for draining to check  
-	overflow_queue ; if queue is full fallback shared fallback if queue is full / it goes to the overflow quue if > 64 thread count 
+	overflow_queue ; if queue is full fallback shared fallback if queue is full / it goes to the overflow quue if > 64 thread count
+	queue[N of producers] ; 0 is the overflow queueu
+	max coutn set number of producers allowed
 
 Private queue 
 Queue ; note dedicated to each producer 
@@ -37,5 +39,7 @@ on thread_ exit
 
 	consumer drain path pop batch 
 	staggered discovert 
-	specualtive batch read of head 
+	specualtive batch read of head
+
+note teh current implemenation can handle 63 croes + 1 overflow buffer 
 
