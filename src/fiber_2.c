@@ -3,13 +3,14 @@
 
 #if defined(__x86_64__)
 #include <immintrin.h>
-#endif 
+#endif
 
 #include <sys/mman.h>
 #include <stdint.h>
+#include <signal.h>
 #include <stdio.h>
 #include <fcntl.h>
-
+#include <pthread.h>
 // MACRO DEINITIONS 
 
 /* Harvester are the consumers of the fiber workload here */
@@ -18,21 +19,46 @@
 #define NO_OF_FIBER_CLIENTS (1ULL) 
 #define NO_OF_OVERFLOW_QUEUE (1ULL)
 #define NO_OF_FIB_CLIENT_QUEUES (NO_OF_FIBER_CLIENTS +NO_OF_OVERFLOW_QUEUE )
+
+static_assert(NO_OF_FIB_CLIENT_QUEUES < 64 , "cannnot pass 64 ");
+
 #define QUEUE_NO 1024ULL
 #define QUEUE_MASK (QUEUE_NO - 1ULL )
 
 #define CACHE_LINE (64ULL) 
 #define HD_INFERENCE_SZ (CACHE_LINE *2ULL)
 
+#define BATCH_SZ (4ULL)
+
+// ENUM DEFINITIONS 
+enum fib_res_msk : uint8_t{
+	RES_NOT_READY , 
+	RES_READY ,
+};
+
+enum fib_init_msk : uint32_t {
+	FIB_INIT_REGPGE = 0x00, 
+	FIB_INIT_HUGEPAGE = 0x01 ,
+	FIB_INIT_HUGEPAGE_2MB = 0x02,
+	FIB_INIT_HUGEPAGE_1GB = 0x04,
+
+}; 
+/* Fiber queue */
+struct Fiber_Queue {
+	alignas(HD_INFERENCE_SZ) uint64_t m_producer_idx_  ; 
+	alignas(HD_INFERENCE_SZ) uint64_t m_harvester_idx_  ;
+};
 struct Fiber {
 	/* The free slots available in the function */
 	alignas(HD_INFERENCE_SZ) uint64_t m_free_slot_mask ;
 
 	/* The mask of the non empty slots these are producer queue that are killed but thier queue still has work  */
 	alignas(HD_INFERENCE_SZ) uint64_t m_non_empty_slots ;
-
+	
+	alignas(HD_INFERENCE_SZ) void* m_queues[NO_OF_FIB_CLIENT_QUEUES];
+	pthread_t m_pids[NO_OF_HARVESTER] ; 
 	/* this are the pointers to the queue made at startup time */
-	alignas(HD_INFERENCE_SZ) void* m_queue[NO_OF_FIBER_CLIENTS + NO_OF_OVERFLOW_QUEUE ];
+	struct Fiber_Queue m_fiber_queue[NO_OF_FIB_CLIENT_QUEUES ];
 };
 
 struct __attribute__((aligned(32))) fiber_data {
@@ -40,13 +66,9 @@ struct __attribute__((aligned(32))) fiber_data {
 	uint64_t m_reg_1 ; 
 	void* m_result_ptr ;
 };
-/* Fiber queue */
-struct Fiber_Queue {
-	alignas(HD_INFERENCE_SZ) uint64_t m_producer_idx_  ; 
-	alignas(HD_INFERENCE_SZ) uint64_t m_harvester_idx_  ;
 
-};
-
+#define QUEUE_SZ (sizeof(struct fiber_data) * QUEUE_NO)
+#define TOTAL_QUEUE_SZ ((QUEUE_SZ + 128ULL) * NO_OF_FIB_CLIENT_QUEUES ) 
 struct __attribute__((aligned(CACHE_LINE))) fiber_client_local{
 	struct Fiber_Queue* m_fiber_queue_;
 	void* m_queue_;
@@ -55,21 +77,99 @@ struct __attribute__((aligned(CACHE_LINE))) fiber_client_local{
 	uint8_t m_slot_id;
 };
 
+
+struct Fiber_Result{
+	uint8_t m_mask ; 
+	uint64_t m_data ;
+};
 struct Harvester {
-	void* m_stack ; 
+	void* m_stack ;
+	void** m_queues;
+	struct Fiber_Queue** m_fib_queues;
 	uint64_t m_stack_pos ; 
 	uint64_t m_cached_producer_idx ;
 };
-
+/* FOr intilization of harvetsers */
+struct hrvst_t{
+	struct Harvester* hrv ; 
+	struct Fiber* fib ;
+};
 // Functions 
-int fiber_init(struct Fiber*) ; 
+int fiber_init(struct Fiber* , uint32_t mask ) ; 
 int fiber_deinit(struct Fiber* );
 
-fiber_client ; 
-fiber_client_deinit; 
-fiber_client_add(); 
-fiber_client 
+int fiber_client_init(struct fiber_client_local* , struct Fiber*) ; 
+int fiber_client_deinit(struct fiber_client_local*); 
+int fiber_client_trampoline(struct fiber_client_local* , void* (*func)(void*) , void* arg ); 
+int fiber_result_join(struct fiber_client_local* , struct Fiber_Result*); 
+int fiber_result_blockign_join(struct fiber_client_local* , struct Fiber_Result*);
 
+void*  hrvst_init(void* ) ; 
+int hrvst_deinit(struct Harvester*) ;
+int hrvst_function(struct Harvester*);
+
+void MY_DEB_ASSERT([[maybe_unused]] void* ptr ,[[maybe_unused]] char* str){
+#ifdef DEBUG
+	if(ptr == NULL ){
+		fprintf(stderr , "%s\n" , str) ;
+	}
+#endif 
+}
+
+int fiber_init(struct Fiber* fib , uint32_t mask  ) {	
+	MY_DEB_ASSERT(fib, "Fib inti failure ");
+	fib->m_non_empty_slots = 0;
+	
+	// set up queues for the engine 
+	 void* ptr ;
+	if(mask & FIB_INIT_HUGEPAGE){
+		if(mask & FIB_INIT_HUGEPAGE_1GB) {
+		ptr =  mmap(NULL , TOTAL_QUEUE_SZ ,PROT_READ|PROT_WRITE , MAP_PRIVATE | MAP_ANONYMOUS| MAP_HUGE_1GB | MAP_HUGETLB , -1 , 0);
+		}else {
+		ptr =  mmap(NULL , TOTAL_QUEUE_SZ ,PROT_READ|PROT_WRITE , MAP_PRIVATE | MAP_ANONYMOUS | MAP_HUGETLB |  MAP_HUGE_2MB, -1 , 0);
+		}
+	}else {
+		ptr =  mmap(NULL , TOTAL_QUEUE_SZ ,PROT_READ|PROT_WRITE , MAP_PRIVATE | MAP_ANONYMOUS , -1 , 0);
+	}
+	if(ptr == MAP_FAILED ) {
+		return -1 ;
+	}
+	for(size_t i = 0 ; i < NO_OF_FIB_CLIENT_QUEUES ; i++){
+		fib->m_queues[i] = (unsigned char*)ptr + (i * (QUEUE_SZ + 128ULL));
+	}
+	mlock(ptr, TOTAL_QUEUE_SZ);
+
+	fib->m_free_slot_mask = 0x01 ; 
+	// intializing the queue
+			
+	for(size_t i = 0 ; i < NO_OF_FIB_CLIENT_QUEUES ; i++){
+		fib->m_fiber_queue[i].m_harvester_idx_ = 0 ; 
+		fib->m_fiber_queue[i].m_producer_idx_ = 0 ; 
+	}
+
+	// set up harvetsters 
+	pthread_t pid ;
+	struct hrvst_t h1 ;
+	for(size_t i = 0 ; i  < NO_OF_HARVESTER ; i++ ) {
+		int ret = pthread_create(&pid , nullptr,&hrvst_init , &h1 );
+		if (ret < 0 ) {
+			munmap(&(fib->m_queues[0]), TOTAL_QUEUE_SZ);
+			return -1 ;
+		}
+		fib->m_pids[i] = pid ;
+	}	
+	return 0;
+}
+
+
+int fiber_deinit(struct Fiber* fib){
+	for(size_t i = 0 ; i < NO_OF_FIB_CLIENT_QUEUES ; i++ ){
+		pthread_kill(fib->m_pids[i] ,SIGKILL);
+	}
+	munmap(&(fib->m_queues[0]), TOTAL_QUEUE_SZ);
+
+	return  0 ;
+}
 int main(){
 
 	return 0;
