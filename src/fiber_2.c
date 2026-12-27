@@ -50,6 +50,11 @@ struct Fiber_Queue {
 	alignas(HD_INFERENCE_SZ) _Atomic(uint64_t)  m_producer_idx_  ; 
 	alignas(HD_INFERENCE_SZ) _Atomic(uint64_t) m_harvester_idx_  ;
 };
+struct Overflow_Fiber_Queue {
+	alignas(HD_INFERENCE_SZ) _Atomic(uint64_t)  m_producer_idx_  ;
+	_Atomic(uint64_t) m_producer_commit_idx ;
+	alignas(HD_INFERENCE_SZ) _Atomic(uint64_t) m_harvester_idx_  ;
+};
 struct Fiber {
 	/* The free slots available in the function */
 	alignas(HD_INFERENCE_SZ) _Atomic(uint64_t) m_free_slot_mask ;
@@ -73,7 +78,7 @@ struct __attribute__((aligned(32))) fiber_data {
 #define TOTAL_QUEUE_SZ ((QUEUE_SZ + 128ULL) * NO_OF_FIB_CLIENT_QUEUES ) 
 struct __attribute__((aligned(CACHE_LINE))) fiber_client_local{
 	struct Fiber_Queue* m_fiber_queue_;
-	struct Fiber_Queue* m_overflow_fiber_queue_;
+	struct Overflow_Fiber_Queue* m_overflow_fiber_queue_;
 	void* m_queue_;
 	void* m_overflow_queue;
 	uint64_t m_cached_harvester_idx_ ;
@@ -194,7 +199,7 @@ int fiber_client_init(struct fiber_client_local* local  , struct Fiber*fib) {
 
 	local->m_slot_id = (uint8_t)pos_id ;
 	local->m_fiber_queue_ = &(fib->m_fiber_queue[pos_id]);
-	local->m_overflow_fiber_queue_ = &(fib->m_fiber_queue[0]);
+	local->m_overflow_fiber_queue_ = (struct Overflow_Fiber_Queue*)&(fib->m_fiber_queue[0]);
 	local->m_queue_ = fib->m_queues[pos_id];
 	local->m_overflow_queue = &(fib->m_fiber_queue[0]);
 	local->m_cached_harvester_idx_ = 0 ;
@@ -205,23 +210,64 @@ int fiber_client_init(struct fiber_client_local* local  , struct Fiber*fib) {
 int fiber_client_deinit([[maybe_unused]] struct fiber_client_local* local ){
 	return 0;
 }
+static __attribute__((noinline)) int __synchonize_fiber_queue(struct Fiber_Queue* fib_queue , struct fiber_client_local* local  ){
+	auto hrsvt_idx =  atomic_load_explicit(&(fib_queue->m_harvester_idx_) , memory_order_relaxed);
+	auto prod_idx = atomic_load_explicit(&(fib_queue->m_producer_idx_) , memory_order_relaxed) ; 
+	if((prod_idx != hrsvt_idx) && ((prod_idx & QUEUE_MASK) == (hrsvt_idx & QUEUE_MASK))){
+	 return -1;
+	}
+	local->m_cached_harvester_idx_ = hrsvt_idx ;
+	return 0 ;
+}
+
+
+static __attribute__((noinline)) int __try_overflow_queue(struct fiber_client_local* local , void* (*func)(void*) , void* arg , void* result_ptr ){
+
+			// accees overflow buffer if full return -1
+			auto overflow_fib_queue =local->m_overflow_fiber_queue_;
+			auto of_prod_pos = atomic_load_explicit(&(overflow_fib_queue->m_producer_commit_idx) , memory_order_relaxed) ; 			
+			auto of_hrvst_pos = atomic_load_explicit(&(overflow_fib_queue->m_harvester_idx_) , memory_order_relaxed);
+			if(of_hrvst_pos != of_prod_pos && (of_hrvst_pos & QUEUE_MASK) == (of_prod_pos & QUEUE_MASK)){
+				return -2 ; /* buffer is really full */ 
+			}
+			
+			uint64_t prev_of_prod_pos = atomic_fetch_add_explicit(&(overflow_fib_queue->m_producer_commit_idx) ,1 ,  memory_order_release);
+
+			if (prev_of_prod_pos  >= of_hrvst_pos ) {
+				atomic_fetch_sub_explicit(&(overflow_fib_queue->m_producer_idx_),1 ,  memory_order_release);
+				return -3 ; /* couldnt write to buffer*/
+			}
+			prev_of_prod_pos &= QUEUE_MASK ;	
+		struct fiber_data* ptr =(struct fiber_data*)((char*)local->m_overflow_queue + (sizeof(struct fiber_data) * prev_of_prod_pos ));
+		ptr->m_func = func ;
+		ptr->m_reg_1 = (uint64_t)arg ;
+		ptr->m_result_ptr = result_ptr ;
+		atomic_fetch_add_explicit(&(overflow_fib_queue->m_producer_idx_) ,1 ,  memory_order_release);
+		return 0 ;		
+}
+
 
 int fiber_client_trampoline(struct fiber_client_local* local , void* (*func)(void*) , void* arg , void* result_ptr ){
 	MY_DEB_ASSERT(local , "Fiber cleint trampoline");
 	MY_DEB_ASSERT(arg , "Fiber cleint trampoline");
-	auto producer_idx_ptr = &(local->m_fiber_queue_->m_producer_idx_) ;
-	auto producer_idx = atomic_load_explicit(producer_idx_ptr ,memory_order_relaxed );
+	struct Fiber_Queue* fiber_queue_ptr = local->m_fiber_queue_ ;
+	auto producer_idx = atomic_load_explicit(&(fiber_queue_ptr->m_producer_idx_) ,memory_order_relaxed );
 	auto prod_pos = (producer_idx & QUEUE_MASK) ;
 	uint64_t cached_harvester = local->m_cached_harvester_idx_ ;
 	if(cached_harvester != producer_idx && (cached_harvester & QUEUE_MASK) == prod_pos){
-		// finsh the job global reset and also maybe overflow queue
+		if( __synchonize_fiber_queue(fiber_queue_ptr , local) == 0 ) {
+			prod_pos = (atomic_load_explicit(&(fiber_queue_ptr->m_producer_idx_),memory_order_relaxed) & QUEUE_MASK);
+		}else /* Situation in whihc our queue is full and we switch to overflow buffer */{
+			return __try_overflow_queue(local,func , arg  , result_ptr);
+		}
+
 	}
 
 	struct fiber_data* ptr =(struct fiber_data*)((char*)local->m_queue_ + (sizeof(struct fiber_data) * prod_pos));
 	ptr->m_func = func ;
 	ptr->m_reg_1 = (uint64_t)arg ;
 	ptr->m_result_ptr = result_ptr ;
-	atomic_fetch_add_explicit(producer_idx_ptr , 1 , memory_order_release );
+	atomic_fetch_add_explicit(&(fiber_queue_ptr->m_producer_idx_) , 1 , memory_order_release );
 	return 0;
 } 
 
