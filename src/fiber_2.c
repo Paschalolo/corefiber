@@ -287,7 +287,6 @@ int fiber_result_blocking_join( struct Fiber_Result* result_ptr ){
 
 
 void*  hrvst_init(void* arg  ) {
-	
 } 
 int hrvst_deinit(struct Harvester*){} 
 int hrvst_function(struct Harvester*){}
