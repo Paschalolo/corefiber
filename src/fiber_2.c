@@ -47,8 +47,8 @@ enum fib_init_msk : uint32_t {
 }; 
 /* Fiber queue */
 struct Fiber_Queue {
-	alignas(HD_INFERENCE_SZ) uint64_t m_producer_idx_  ; 
-	alignas(HD_INFERENCE_SZ) uint64_t m_harvester_idx_  ;
+	alignas(HD_INFERENCE_SZ) _Atomic(uint64_t)  m_producer_idx_  ; 
+	alignas(HD_INFERENCE_SZ) _Atomic(uint64_t) m_harvester_idx_  ;
 };
 struct Fiber {
 	/* The free slots available in the function */
@@ -104,7 +104,7 @@ int fiber_deinit(struct Fiber* );
 
 int fiber_client_init(struct fiber_client_local* , struct Fiber*) ; 
 int fiber_client_deinit(struct fiber_client_local*); 
-int fiber_client_trampoline(struct fiber_client_local* , void* (*func)(void*) , void* arg ); 
+int fiber_client_trampoline(struct fiber_client_local* , void* (*func)(void*) , void* arg , void* result_ptr ); 
 int fiber_result_join(struct fiber_client_local* , struct Fiber_Result*); 
 int fiber_result_blocking_join(struct fiber_client_local* , struct Fiber_Result*);
 
@@ -202,11 +202,28 @@ int fiber_client_init(struct fiber_client_local* local  , struct Fiber*fib) {
 	return 0;
 }
 
-int fiber_client_deinit([[maybe_unused]]struct fiber_client_local* local ){
+int fiber_client_deinit([[maybe_unused]] struct fiber_client_local* local ){
 	return 0;
 }
 
-int fiber_client_trampoline(struct fiber_client_local* , void* (*func)(void*) , void* arg ){} 
+int fiber_client_trampoline(struct fiber_client_local* local , void* (*func)(void*) , void* arg , void* result_ptr ){
+	MY_DEB_ASSERT(local , "Fiber cleint trampoline");
+	MY_DEB_ASSERT(arg , "Fiber cleint trampoline");
+	auto producer_idx_ptr = &(local->m_fiber_queue_->m_producer_idx_) ;
+	auto producer_idx = atomic_load_explicit(producer_idx_ptr ,memory_order_relaxed );
+	auto prod_pos = (producer_idx & QUEUE_MASK) ;
+	uint64_t cached_harvester = local->m_cached_harvester_idx_ ;
+	if(cached_harvester != producer_idx && (cached_harvester & QUEUE_MASK) == prod_pos){
+		// finsh the job global reset and also maybe overflow queue
+	}
+
+	struct fiber_data* ptr =(struct fiber_data*)((char*)local->m_queue_ + (sizeof(struct fiber_data) * prod_pos));
+	ptr->m_func = func ;
+	ptr->m_reg_1 = (uint64_t)arg ;
+	ptr->m_result_ptr = result_ptr ;
+	atomic_fetch_add_explicit(producer_idx_ptr , 1 , memory_order_release );
+	return 0;
+} 
 
 int fiber_result_join(struct fiber_client_local* , struct Fiber_Result*){}
 
