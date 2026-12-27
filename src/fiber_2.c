@@ -32,6 +32,7 @@ static_assert(NO_OF_FIB_CLIENT_QUEUES < 64 , "cannnot pass 64 ");
 
 #define BATCH_SZ (4ULL)
 
+#define STACK_SZ (4096ULL);
 // ENUM DEFINITIONS 
 enum fib_res_msk : uint8_t{
 	RES_NOT_READY , 
@@ -88,7 +89,7 @@ struct __attribute__((aligned(CACHE_LINE))) fiber_client_local{
 
 
 struct Fiber_Result{
-	uint8_t m_mask ; 
+	_Atomic(uint8_t) m_mask ; 
 	uint64_t m_data ;
 };
 struct Harvester {
@@ -110,8 +111,8 @@ int fiber_deinit(struct Fiber* );
 int fiber_client_init(struct fiber_client_local* , struct Fiber*) ; 
 int fiber_client_deinit(struct fiber_client_local*); 
 int fiber_client_trampoline(struct fiber_client_local* , void* (*func)(void*) , void* arg , void* result_ptr ); 
-int fiber_result_join(struct fiber_client_local* , struct Fiber_Result*); 
-int fiber_result_blocking_join(struct fiber_client_local* , struct Fiber_Result*);
+int fiber_result_join( struct Fiber_Result*); 
+int fiber_result_blocking_join(struct Fiber_Result*);
 
 void*  hrvst_init(void* ) ; 
 int hrvst_deinit(struct Harvester*) ;
@@ -271,11 +272,26 @@ int fiber_client_trampoline(struct fiber_client_local* local , void* (*func)(voi
 	return 0;
 } 
 
-int fiber_result_join(struct fiber_client_local* , struct Fiber_Result*){}
+int fiber_result_join(struct Fiber_Result* result_ptr ){
+	return RES_READY == atomic_load_explicit(&(result_ptr->m_mask), memory_order_relaxed);			
+}
 
-int fiber_result_blocking_join(struct fiber_client_local* , struct Fiber_Result*){}
+int fiber_result_blocking_join( struct Fiber_Result* result_ptr ){
+	while(atomic_load_explicit(&(result_ptr->m_mask) , memory_order_relaxed) != RES_READY){
+#if defined(__x86_64__) 
+	_mm_pause();
+#endif 
+	}
+	return 0;
+}
 
+
+void*  hrvst_init(void* arg  ) {
+	
+} 
+int hrvst_deinit(struct Harvester*){} 
+int hrvst_function(struct Harvester*){}
 int main(){
 
 	return 0;
-}
+};
