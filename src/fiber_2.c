@@ -228,14 +228,14 @@ static __attribute__((noinline)) int __try_overflow_queue(struct fiber_client_lo
 			auto of_prod_pos = atomic_load_explicit(&(overflow_fib_queue->m_producer_commit_idx) , memory_order_relaxed) ; 			
 			auto of_hrvst_pos = atomic_load_explicit(&(overflow_fib_queue->m_harvester_idx_) , memory_order_relaxed);
 			if(of_hrvst_pos != of_prod_pos && (of_hrvst_pos & QUEUE_MASK) == (of_prod_pos & QUEUE_MASK)){
-				return -2 ; /* buffer is really full */ 
+				return -1 ; /* buffer is really full */ 
 			}
 			
 			uint64_t prev_of_prod_pos = atomic_fetch_add_explicit(&(overflow_fib_queue->m_producer_commit_idx) ,1 ,  memory_order_release);
 
 			if (prev_of_prod_pos  >= of_hrvst_pos ) {
 				atomic_fetch_sub_explicit(&(overflow_fib_queue->m_producer_idx_),1 ,  memory_order_release);
-				return -3 ; /* couldnt write to buffer*/
+				return -1 ; /* couldnt write to buffer*/
 			}
 			prev_of_prod_pos &= QUEUE_MASK ;	
 		struct fiber_data* ptr =(struct fiber_data*)((char*)local->m_overflow_queue + (sizeof(struct fiber_data) * prev_of_prod_pos ));
