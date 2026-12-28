@@ -2,6 +2,7 @@
 
 
 #include <assert.h>
+#include <emmintrin.h>
 #if defined(__x86_64__)
 #include <immintrin.h>
 #endif
@@ -106,6 +107,11 @@ struct __attribute__((aligned(CACHE_LINE))) Harvester {
 	uint64_t m_cached_producer_idx ;
 	_Atomic(uint64_t)* m_free_mask_ptr;
 	_Atomic(uint64_t)* m_non_empty_slots_ptr ;
+	// TEMPORARY 
+	uint64_t m_free_mask_stored_;
+	//----------------
+	uint32_t m_iteration_cnt ;
+	uint8_t m_cur_id; 
 };
 /* FOr intilization of harvetsers */
 struct hrvst_t{
@@ -159,7 +165,7 @@ int fiber_init(struct Fiber* fib , uint32_t mask  ) {
 	}
 	mlock(ptr, TOTAL_QUEUE_SZ);
 
-	fib->m_free_slot_mask = 0x01L ; 
+	fib->m_free_slot_mask = 0x01ULL ; 
 	// intializing the queue
 			
 	for(size_t i = 0 ; i < NO_OF_FIB_CLIENT_QUEUES ; i++){
@@ -208,7 +214,7 @@ int fiber_client_init(struct fiber_client_local* local  , struct Fiber*fib) {
 		pos_id = (64ULL - pos ) ;
 		 desired = cur_slot_msk | (0x1ULL << pos_id);
 		 if(pos == UINT64_MAX ){
-			return -1;
+			return -1; // max count reached 
 		 }
 	}while (!atomic_compare_exchange_strong_explicit(&(fib->m_free_slot_mask),&cur_slot_msk, desired , memory_order_release , memory_order_relaxed));
 
@@ -330,7 +336,16 @@ void*  hrvst_init(void* arg  ) {
 	}
 	hrvster.m_free_mask_ptr = init1->m_free_mask_ptr ; 
 	hrvster.m_non_empty_slots_ptr = init1->m_non_empty_slots_ptr ;
-	while(true){
+	hrvster.m_iteration_cnt = 0  ;
+	hrvster.m_cur_id = 0 ;
+
+
+	while(atomic_load_explicit(hrvster.m_free_mask_ptr , memory_order_relaxed) == 0x01){
+#if defined (__x86_64__) 
+		_mm_pause();
+#endif 
+	}
+	while(true){ /* remove while loop here keep inside the function to prevent stack and memor lads and procedure calls cost 
 		hrvst_function(&hrvster);
 	}
 	return NULL ;
@@ -339,10 +354,51 @@ void*  hrvst_init(void* arg  ) {
 void  hrvst_deinit(int ){
 	munmap(hv->m_base_stack,STACK_SZ);
 	pthread_kill(pthread_self(), SIGKILL) ;
-} 
-int hrvst_function(struct Harvester*){
+}
+
+
+// custom inline assembly to change stack 
+static inline __attribute__((always_inline)) void __swap_stack(void* system_stack_ptr , void*  stack_ptr){
+	__asm__ volatile(
+			".intel_syntax noprefix\n\t"
+			"mov %1 , rsp\n\t"
+			"mov rsp , qword[%2]"
+			".att_syntax \n\t"
+			: 
+			: "=r"(system_stack_ptr) , "=r"(stack_ptr)// input registers
+			: // clobers 
+			);
+}
+
+
+int hrvst_function(struct Harvester* hrvt ){
 	// use a round robin fashion
-	
+	// if BATCH SIZE HAS FINSHED or has not finshed batch for particular queue
+begin : 
+	uint64_t free_slot_msk = hrvt->m_free_mask_stored_;
+	if(hrvt->m_free_mask_stored_ == 0 ){
+
+		free_slot_msk = atomic_load_explicit(hrvt->m_free_mask_ptr , memory_order_relaxed);
+		free_slot_msk >>= 1ULL ;
+		hrvt->m_free_mask_stored_ = free_slot_msk ;
+	}
+	int pos = __builtin_clzl(free_slot_msk );
+	pos = 64 - pos ;
+	hrvt->m_free_mask_stored_ ^= (0x1ULL << (uint64_t)(pos-1));
+	// finshed batch size 
+
+	// extaction of fucntion 
+	void* addr = hrvt->m_queues[(size_t)pos] ;
+	struct Fiber_Queue* fib_addr= hrvt->m_fib_queues[(size_t)(pos)] ;
+	auto prod_idx = atomic_load_explicit(&(fib_addr->m_producer_idx_) , memory_order_relaxed);
+	auto harvester_idx = atomic_load_explicit(&(fib_addr->m_harvester_idx_) , memory_order_relaxed);
+
+	// safety checks 
+	if(prod_idx == harvester_idx) /* this means queue is empty */{
+		goto begin;  
+	}
+		
+
 	return 0 ;
 }
 
