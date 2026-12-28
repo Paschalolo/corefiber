@@ -52,7 +52,7 @@ enum fib_init_msk : uint32_t {
 }; 
 /* Fiber queue */
 struct Fiber_Queue {
-	alignas(HD_INFERENCE_SZ) _Atomic(uint64_t)  m_producer_idx_  ; 
+	alignas(HD_INFERENCE_SZ) _Atomic(uint64_t)  m_producer_idx_  ;
 	alignas(HD_INFERENCE_SZ) _Atomic(uint64_t) m_harvester_idx_  ;
 };
 struct Overflow_Fiber_Queue {
@@ -376,7 +376,7 @@ while (true ) {
 begin : 
 	uint64_t free_slot_msk = hrvt->m_free_mask_stored_;
 	if(hrvt->m_free_mask_stored_ == 0 ){
-
+x
 		free_slot_msk = atomic_load_explicit(hrvt->m_free_mask_ptr , memory_order_relaxed);
 		free_slot_msk >>= 1ULL ;
 		hrvt->m_free_mask_stored_ = free_slot_msk ;
@@ -400,9 +400,12 @@ begin :
 	// prod idx > harvester idx 
 	// prod idx < harvetser idx in overfklow refresh 
 	// prod_idx + BATCHSZ > / < harvester idx 
+	 // __builtin_uaddl_overflow()
+	uint64_t res ; 
 
-
-
+	bool  ovflow1 =  __builtin_uaddl_overflow(harvester_idx , BATCH_SZ , &res);
+	// prod_idx = prod_idx & QUEUE_MASK;
+	// harvester_idx  = harvester_idx & QUEUE_MASK;
 }
 	return 0 ;
 }
