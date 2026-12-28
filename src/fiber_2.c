@@ -336,7 +336,9 @@ void  hrvst_deinit(int ){
 	munmap(hv->m_base_stack,STACK_SZ);
 	pthread_kill(pthread_self(), SIGKILL) ;
 } 
-int hrvst_function(struct Harvester*){}
+int hrvst_function(struct Harvester*){
+	return 0 ;
+}
 int main(){
 
 	return 0;
