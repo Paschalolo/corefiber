@@ -1,6 +1,7 @@
 
 
 
+#include <assert.h>
 #if defined(__x86_64__)
 #include <immintrin.h>
 #endif
@@ -33,7 +34,7 @@ static_assert(NO_OF_FIB_CLIENT_QUEUES < 64 , "cannnot pass 64 ");
 
 #define BATCH_SZ (4ULL)
 
-/* STACK SIZE 8KB*/
+/* STACK DEFAUZLT  SIZE 8KB*/
 #define STACK_SZ (1ULL << 13ULL)
 // ENUM DEFINITIONS 
 enum fib_res_msk : uint8_t{
@@ -58,6 +59,8 @@ struct Overflow_Fiber_Queue {
 	_Atomic(uint64_t) m_producer_commit_idx ;
 	alignas(HD_INFERENCE_SZ) _Atomic(uint64_t) m_harvester_idx_  ;
 };
+
+static_assert(sizeof(struct Fiber_Queue) == sizeof(struct Overflow_Fiber_Queue) , "FIber queue and overflow fiber_queue must be the same size ");
 struct Fiber {
 	/* The free slots available in the function */
 	alignas(HD_INFERENCE_SZ) _Atomic(uint64_t) m_free_slot_mask ;
@@ -78,7 +81,8 @@ struct __attribute__((aligned(32))) fiber_data {
 };
 
 #define QUEUE_SZ (sizeof(struct fiber_data) * QUEUE_NO)
-#define TOTAL_QUEUE_SZ ((QUEUE_SZ + 128ULL) * NO_OF_FIB_CLIENT_QUEUES ) 
+#define TOTAL_QUEUE_SZ ((QUEUE_SZ + 128ULL) * NO_OF_FIB_CLIENT_QUEUES )
+
 struct __attribute__((aligned(CACHE_LINE))) fiber_client_local{
 	struct Fiber_Queue* m_fiber_queue_;
 	struct Overflow_Fiber_Queue* m_overflow_fiber_queue_;
@@ -337,8 +341,12 @@ void  hrvst_deinit(int ){
 	pthread_kill(pthread_self(), SIGKILL) ;
 } 
 int hrvst_function(struct Harvester*){
+	// use a round robin fashion
+	
 	return 0 ;
 }
+
+
 int main(){
 
 	return 0;
