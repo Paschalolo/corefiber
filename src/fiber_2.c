@@ -9,6 +9,7 @@
 #include <stdatomic.h>
 #include <stdint.h>
 #include <signal.h>
+#include <unistd.h>
 #include <stdio.h>
 #include <fcntl.h>
 #include <pthread.h>
@@ -32,7 +33,8 @@ static_assert(NO_OF_FIB_CLIENT_QUEUES < 64 , "cannnot pass 64 ");
 
 #define BATCH_SZ (4ULL)
 
-#define STACK_SZ (4096ULL);
+/* STACK SIZE 8KB*/
+#define STACK_SZ (1ULL << 13ULL)
 // ENUM DEFINITIONS 
 enum fib_res_msk : uint8_t{
 	RES_NOT_READY , 
@@ -92,17 +94,21 @@ struct Fiber_Result{
 	_Atomic(uint8_t) m_mask ; 
 	uint64_t m_data ;
 };
-struct Harvester {
+struct __attribute__((aligned(CACHE_LINE))) Harvester {
 	void* m_stack ;
-	void** m_queues;
-	struct Fiber_Queue** m_fib_queues;
-	uint64_t m_stack_pos ; 
+	void* m_base_stack;
+	void* m_queues[NO_OF_FIB_CLIENT_QUEUES];
+	struct Fiber_Queue* m_fib_queues[NO_OF_FIB_CLIENT_QUEUES];
 	uint64_t m_cached_producer_idx ;
+	_Atomic(uint64_t)* m_free_mask_ptr;
+	_Atomic(uint64_t)* m_non_empty_slots_ptr ;
 };
 /* FOr intilization of harvetsers */
 struct hrvst_t{
-	struct Harvester* hrv ; 
-	struct Fiber* fib ;
+	_Atomic(uint64_t)* m_free_mask_ptr;
+	_Atomic(uint64_t)* m_non_empty_slots_ptr;
+	struct Fiber_Queue* fib_queue ; 
+	void** m_queues ;
 };
 // Functions 
 int fiber_init(struct Fiber* , uint32_t mask ) ; 
@@ -115,7 +121,7 @@ int fiber_result_join( struct Fiber_Result*);
 int fiber_result_blocking_join(struct Fiber_Result*);
 
 void*  hrvst_init(void* ) ; 
-int hrvst_deinit(struct Harvester*) ;
+void  hrvst_deinit(int) ;
 int hrvst_function(struct Harvester*);
 
 void MY_DEB_ASSERT([[maybe_unused]] void* ptr ,[[maybe_unused]] char* str){
@@ -149,7 +155,7 @@ int fiber_init(struct Fiber* fib , uint32_t mask  ) {
 	}
 	mlock(ptr, TOTAL_QUEUE_SZ);
 
-	fib->m_free_slot_mask = 0x01 ; 
+	fib->m_free_slot_mask = 0x01L ; 
 	// intializing the queue
 			
 	for(size_t i = 0 ; i < NO_OF_FIB_CLIENT_QUEUES ; i++){
@@ -160,6 +166,10 @@ int fiber_init(struct Fiber* fib , uint32_t mask  ) {
 	// set up harvetsters 
 	pthread_t pid ;
 	struct hrvst_t h1 ;
+	h1.m_free_mask_ptr = &(fib->m_free_slot_mask);
+	h1.m_non_empty_slots_ptr = &(fib->m_non_empty_slots);
+	h1.m_queues = (void**)&(fib->m_queues[0]);
+	h1.fib_queue= &(fib->m_fiber_queue[0]);
 	for(size_t i = 0 ; i  < NO_OF_HARVESTER ; i++ ) {
 		int ret = pthread_create(&pid , nullptr,&hrvst_init , &h1 );
 		if (ret < 0 ) {
@@ -174,7 +184,7 @@ int fiber_init(struct Fiber* fib , uint32_t mask  ) {
 
 int fiber_deinit(struct Fiber* fib){
 	for(size_t i = 0 ; i < NO_OF_FIB_CLIENT_QUEUES ; i++ ){
-		pthread_kill(fib->m_pids[i] ,SIGKILL);
+		pthread_kill(fib->m_pids[i] ,SIGUSR1);
 	}
 	munmap(&(fib->m_queues[0]), TOTAL_QUEUE_SZ);
 
@@ -286,9 +296,46 @@ int fiber_result_blocking_join( struct Fiber_Result* result_ptr ){
 }
 
 
+void __attribute__((noinline , cold)) crash_fail(const char* str ){
+	fprintf(stderr , "%s" , str );
+	_exit(1);
+}
+
+static thread_local struct Harvester* hv; 
 void*  hrvst_init(void* arg  ) {
+	struct hrvst_t* init1 =  (struct hrvst_t*) arg;
+	struct sigaction sigact = {0};
+	sigact.sa_handler = &hrvst_deinit;
+	if(sigaction(SIGUSR1, &sigact , NULL) == - 1) {
+		crash_fail("hrvst_inti failed\n"); 
+	}
+	struct Harvester hrvster ;
+	hv = &hrvster ; 
+	auto ptr = mmap(NULL , STACK_SZ , PROT_READ | PROT_WRITE , MAP_ANONYMOUS | MAP_PRIVATE , -1 , 0);
+	if(ptr == MAP_FAILED) {
+		crash_fail("hrvst_inti failed\n"); 
+	}
+	hrvster.m_base_stack = ptr ;
+	hrvster.m_stack = (char*)ptr + (STACK_SZ-1ULL) ;
+	hrvster.m_cached_producer_idx = 0 ;
+	for(size_t i = 0 ; i < NO_OF_FIB_CLIENT_QUEUES ; i++){
+		hrvster.m_queues[i] = init1->m_queues[i];
+	}
+	for(size_t i = 0 ; i < NO_OF_FIB_CLIENT_QUEUES ; i++){
+		hrvster.m_fib_queues[i] = &(init1->fib_queue[i]);
+	}
+	hrvster.m_free_mask_ptr = init1->m_free_mask_ptr ; 
+	hrvster.m_non_empty_slots_ptr = init1->m_non_empty_slots_ptr ;
+	while(true){
+		hrvst_function(&hrvster);
+	}
+	return NULL ;
+
 } 
-int hrvst_deinit(struct Harvester*){} 
+void  hrvst_deinit(int ){
+	munmap(hv->m_base_stack,STACK_SZ);
+	pthread_kill(pthread_self(), SIGKILL) ;
+} 
 int hrvst_function(struct Harvester*){}
 int main(){
 
