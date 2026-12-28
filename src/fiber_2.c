@@ -33,7 +33,7 @@ static_assert(NO_OF_FIB_CLIENT_QUEUES < 64 , "cannnot pass 64 ");
 #define CACHE_LINE (64ULL) 
 #define HD_INFERENCE_SZ (CACHE_LINE *2ULL)
 
-#define BATCH_SZ (4ULL)
+#define BATCH_SZ (8ULL)
 
 /* STACK DEFAUZLT  SIZE 8KB*/
 #define STACK_SZ (1ULL << 13ULL)
@@ -345,9 +345,7 @@ void*  hrvst_init(void* arg  ) {
 		_mm_pause();
 #endif 
 	}
-	while(true){ /* remove while loop here keep inside the function to prevent stack and memor lads and procedure calls cost 
-		hrvst_function(&hrvster);
-	}
+	hrvst_function(&hrvster);
 	return NULL ;
 
 } 
@@ -372,6 +370,7 @@ static inline __attribute__((always_inline)) void __swap_stack(void* system_stac
 
 
 int hrvst_function(struct Harvester* hrvt ){
+while (true ) {
 	// use a round robin fashion
 	// if BATCH SIZE HAS FINSHED or has not finshed batch for particular queue
 begin : 
@@ -394,11 +393,17 @@ begin :
 	auto harvester_idx = atomic_load_explicit(&(fib_addr->m_harvester_idx_) , memory_order_relaxed);
 
 	// safety checks 
-	if(prod_idx == harvester_idx) /* this means queue is empty */{
+	if(prod_idx == harvester_idx) { // this is if queue is empthy 
 		goto begin;  
-	}
-		
+	} 
+	// edge caese 
+	// prod idx > harvester idx 
+	// prod idx < harvetser idx in overfklow refresh 
+	// prod_idx + BATCHSZ > / < harvester idx 
 
+
+
+}
 	return 0 ;
 }
 
