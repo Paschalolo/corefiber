@@ -54,11 +54,13 @@ enum fib_init_msk : uint32_t {
 struct Fiber_Queue {
 	alignas(HD_INFERENCE_SZ) _Atomic(uint64_t)  m_producer_idx_  ;
 	alignas(HD_INFERENCE_SZ) _Atomic(uint64_t) m_harvester_idx_  ;
+	_Atomic(uint64_t) m_harvester_commit_idx ;
 };
 struct Overflow_Fiber_Queue {
 	alignas(HD_INFERENCE_SZ) _Atomic(uint64_t)  m_producer_idx_  ;
 	_Atomic(uint64_t) m_producer_commit_idx ;
 	alignas(HD_INFERENCE_SZ) _Atomic(uint64_t) m_harvester_idx_  ;
+	_Atomic(uint64_t) m_harvester_commit_idx ;
 };
 
 static_assert(sizeof(struct Fiber_Queue) == sizeof(struct Overflow_Fiber_Queue) , "FIber queue and overflow fiber_queue must be the same size ");
@@ -102,6 +104,7 @@ struct Fiber_Result{
 struct __attribute__((aligned(CACHE_LINE))) Harvester {
 	void* m_stack ;
 	void* m_base_stack;
+	void* m_system_stack; 
 	void* m_queues[NO_OF_FIB_CLIENT_QUEUES];
 	struct Fiber_Queue* m_fib_queues[NO_OF_FIB_CLIENT_QUEUES];
 	uint64_t m_cached_producer_idx ;
@@ -288,6 +291,7 @@ int fiber_client_trampoline(struct fiber_client_local* local , void* (*func)(voi
 	ptr->m_func = func ;
 	ptr->m_reg_1 = (uint64_t)arg ;
 	ptr->m_result_ptr = result_ptr ;
+	((struct Fiber_Result*)(ptr->m_result_ptr))->m_mask = RES_NOT_READY ;
 	atomic_fetch_add_explicit(&(fiber_queue_ptr->m_producer_idx_) , 1 , memory_order_release );
 	return 0;
 } 
@@ -356,7 +360,7 @@ void  hrvst_deinit(int ){
 
 
 // custom inline assembly to change stack 
-static inline __attribute__((always_inline)) void __swap_stack(void* system_stack_ptr , void*  stack_ptr){
+static inline __attribute__((always_inline)) void __swap_stack_begin(void* system_stack_ptr , void*  stack_ptr){
 	__asm__ volatile(
 			".intel_syntax noprefix\n\t"
 			"mov %1 , rsp\n\t"
@@ -368,6 +372,10 @@ static inline __attribute__((always_inline)) void __swap_stack(void* system_stac
 			);
 }
 
+static inline __attribute__((always_inline)) void __swap_stack_end(void* system_stack_ptr , void*  stack_ptr){
+}
+// buffer is full(producer - harvetser ) == BUF_SZ 
+
 
 int hrvst_function(struct Harvester* hrvt ){
 while (true ) {
@@ -376,7 +384,6 @@ while (true ) {
 begin : 
 	uint64_t free_slot_msk = hrvt->m_free_mask_stored_;
 	if(hrvt->m_free_mask_stored_ == 0 ){
-x
 		free_slot_msk = atomic_load_explicit(hrvt->m_free_mask_ptr , memory_order_relaxed);
 		free_slot_msk >>= 1ULL ;
 		hrvt->m_free_mask_stored_ = free_slot_msk ;
@@ -387,25 +394,41 @@ x
 	// finshed batch size 
 
 	// extaction of fucntion 
-	void* addr = hrvt->m_queues[(size_t)pos] ;
+	struct fiber_data* addr = (struct fiber_data*) hrvt->m_queues[(size_t)pos] ;
 	struct Fiber_Queue* fib_addr= hrvt->m_fib_queues[(size_t)(pos)] ;
 	auto prod_idx = atomic_load_explicit(&(fib_addr->m_producer_idx_) , memory_order_relaxed);
-	auto harvester_idx = atomic_load_explicit(&(fib_addr->m_harvester_idx_) , memory_order_relaxed);
-
+	auto harvester_idx = atomic_load_explicit(&(fib_addr->m_harvester_commit_idx) , memory_order_relaxed);
+	// maybe add a little backoff count down 
+begin2 :
 	// safety checks 
 	if(prod_idx == harvester_idx) { // this is if queue is empthy 
 		goto begin;  
 	} 
-	// edge caese 
-	// prod idx > harvester idx 
-	// prod idx < harvetser idx in overfklow refresh 
-	// prod_idx + BATCHSZ > / < harvester idx 
-	 // __builtin_uaddl_overflow()
-	uint64_t res ; 
+	uint64_t count_of = (prod_idx - harvester_idx )& QUEUE_MASK ;
+	count_of = (count_of < BATCH_SZ) ? count_of : BATCH_SZ ;
+	auto tot_sz = count_of ;
+	bool success = atomic_compare_exchange_strong_explicit(&(fib_addr->m_harvester_commit_idx) ,&harvester_idx , (harvester_idx + count_of), memory_order_release , memory_order_relaxed );
+	
+	if(!success){
+		goto begin2;
+	}
 
-	bool  ovflow1 =  __builtin_uaddl_overflow(harvester_idx , BATCH_SZ , &res);
-	// prod_idx = prod_idx & QUEUE_MASK;
-	// harvester_idx  = harvester_idx & QUEUE_MASK;
+	
+	while (count_of-- ){
+		void* reg1 = (void*) addr[(harvester_idx & QUEUE_MASK) ].m_reg_1;
+		auto  result_ptr = (struct Fiber_Result* )addr[(harvester_idx * QUEUE_MASK)].m_result_ptr ;
+		__swap_stack_begin(&(hrvt->m_system_stack) , hrvt->m_base_stack );
+		void* ans = addr[(harvester_idx & QUEUE_MASK)].m_func(reg1);	
+		__swap_stack_end(&(hrvt->m_system_stack) , hrvt->m_base_stack );
+		atomic_fetch_add_explicit(&(hrvt->m_fib_queues[(size_t)pos]->m_harvester_commit_idx) , 1 , memory_order_relaxed);
+		result_ptr->m_data = (uint64_t) ans;
+		atomic_store_explicit(&(result_ptr->m_mask) ,RES_READY , memory_order_release);
+		harvester_idx++  ; 
+	}
+	// commit after batches are done 
+	atomic_fetch_add_explicit(&(hrvt->m_fib_queues[(size_t)pos]->m_harvester_idx_), tot_sz , memory_order_release);
+	// above wrong should suppoirt in order execution not out of order use cmp exchanger 
+	
 }
 	return 0 ;
 }
